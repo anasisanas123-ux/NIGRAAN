@@ -1,8 +1,11 @@
 """Exam mode: review cues for possible cheating during an exam session.
 
-Runs only while an exam session is active on a camera. It uses its own models
-(YOLO pose for head direction and positions, the COCO YOLO model for its
-"cell phone" class) and never changes face recognition. Cues:
+Runs only while an exam session is active on a camera. While it runs, face
+recognition is paused on that camera (see camera_worker) and students get
+simple IDs: "Student N" for the seat they sit in (seats are learned in the
+first seconds), or "Person #N" before that. It uses its own models (YOLO pose
+for head direction and positions, the COCO YOLO model for its "cell phone"
+class). Cues:
 
   exam_phone            a mobile phone is visible in consecutive analysed frames
   exam_looking_around   a student's head is turned sideways/backwards for a while
@@ -150,7 +153,6 @@ class ExamMonitor:
         self._sessions = {}       # camera -> _Session
         self._pending = {}        # camera -> (frame, monotonic)
         self._last_sample = {}
-        self._identities = {}     # camera -> (monotonic, [(norm_box, name, id)])
         self._alerts = deque(maxlen=200)
         self._worker = None
         self._pose = None
@@ -198,6 +200,26 @@ class ExamMonitor:
         with self._cond:
             return {camera: session.summary() for camera, session in self._sessions.items()}
 
+    def is_active(self, camera_id):
+        """True while an exam runs on this camera (recognition is paused there)."""
+        return str(camera_id) in self._sessions
+
+    def delete_report(self, session_id):
+        """Delete a finished exam's report and snapshots. Returns False if not found."""
+        session_id = str(session_id)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
+            return False
+        with self._cond:
+            if any(session.id == session_id for session in self._sessions.values()):
+                raise ValueError("End the exam before deleting its report.")
+        path = os.path.join(self.folder, f"{session_id}.json")
+        if not os.path.isfile(path):
+            return False
+        os.unlink(path)
+        import shutil
+        shutil.rmtree(os.path.join(self.folder, session_id), ignore_errors=True)
+        return True
+
     # ---------- reports ----------
     def _save(self, session):
         os.makedirs(self.folder, exist_ok=True)
@@ -239,22 +261,6 @@ class ExamMonitor:
             return None
 
     # ---------- inputs ----------
-    def observe_identities(self, camera_id, detections, source_shape):
-        """Remember where recognised students are, to name the person in a cue."""
-        if str(camera_id) not in self._sessions:
-            return
-        height, width = source_shape[:2]
-        people = []
-        for item in detections or ():
-            box = item.get("body_bbox") or item.get("bbox")
-            if not box or len(box) != 4:
-                continue
-            name = item.get("name") if item.get("is_known") else None
-            ident = item.get("student_id") or item.get("global_id")
-            people.append(([box[0] / width, box[1] / height, box[2] / width, box[3] / height], name, ident))
-        with self._cond:
-            self._identities[str(camera_id)] = (time.monotonic(), people)
-
     def update(self, camera_id, frame):
         camera_id = str(camera_id)
         if frame is None or camera_id not in self._sessions:
@@ -347,6 +353,18 @@ class ExamMonitor:
         self._assign_tracks(session, people, now)
         flagged = set()
 
+        # Seats are learned from where people sit at the start; afterwards
+        # each student is called by their seat number ("Student 3").
+        if now < session.learn_until:
+            session.learning_samples.extend(
+                [((p["box"][0] + p["box"][2]) / 2, (p["box"][1] + p["box"][3]) / 2,
+                  p["box"][2] - p["box"][0], p["box"][3] - p["box"][1]) for p in people])
+        elif not session.seats and session.learning_samples:
+            session.seats = self._learn_seats(session.learning_samples)
+            session.learning_samples = []
+        for person in people:
+            person["seat"] = self._seat_of(session, person["box"])
+
         # 1. phone
         if phones:
             session.phone_streak += 1
@@ -380,21 +398,10 @@ class ExamMonitor:
                                 f"Head turned sideways or back for {now - since:.0f} s", person=person)
 
         # 3. seats
-        if now < session.learn_until:
-            session.learning_samples.extend(
-                [((p["box"][0] + p["box"][2]) / 2, (p["box"][1] + p["box"][3]) / 2,
-                  p["box"][2] - p["box"][0], p["box"][3] - p["box"][1]) for p in people])
-        else:
-            if not session.seats and session.learning_samples:
-                session.seats = self._learn_seats(session.learning_samples)
-                session.learning_samples = []
+        if now >= session.learn_until:
             for seat in session.seats:
-                occupant = next((p for p in people
-                                 if abs((p["box"][0] + p["box"][2]) / 2 - seat["cx"]) < seat["w"] * 0.5
-                                 and abs((p["box"][1] + p["box"][3]) / 2 - seat["cy"]) < seat["h"] * 0.5), None)
+                occupant = next((p for p in people if p["seat"] == seat["id"]), None)
                 if occupant is not None:
-                    # Remember who sits here, so a "left seat" cue can name them.
-                    seat["name"] = self._name_for(session, occupant["box"], frame.shape) or seat.get("name")
                     event = seat.get("event")
                     if event is not None:
                         event["returned_at"] = _iso()
@@ -411,7 +418,7 @@ class ExamMonitor:
                     seat["event"] = self._event(
                         session, frame, "exam_left_seat", now,
                         f"Seat {seat['id']} empty for {now - seat['empty_since']:.0f} s",
-                        seat=seat, name_hint=seat.get("name"))
+                        seat=seat, name_hint=f"Student {seat['id']}")
 
         # 4. too close
         current_pairs = set()
@@ -438,8 +445,8 @@ class ExamMonitor:
                 session.pairs.pop(key, None)
 
         session.overlay = {
-            "people": [[p["box"][0] / width, p["box"][1] / height, p["box"][2] / width, p["box"][3] / height, p["track"]]
-                       for p in people],
+            "people": [[p["box"][0] / width, p["box"][1] / height, p["box"][2] / width, p["box"][3] / height,
+                        p["track"], self._label(p, short=True)] for p in people],
             "phones": [[p["box"][0] / width, p["box"][1] / height, p["box"][2] / width, p["box"][3] / height]
                        for p in phones],
             "flagged": flagged,
@@ -503,26 +510,30 @@ class ExamMonitor:
         session.last_alert[key] = now
         return True
 
-    def _name_for(self, session, box, shape):
-        with self._cond:
-            seen = self._identities.get(session.camera_id)
-        if not seen or time.monotonic() - seen[0] > 3.0:
-            return None
-        height, width = shape[:2]
-        norm = [box[0] / width, box[1] / height, box[2] / width, box[3] / height]
-        best, best_iou = None, 0.3
-        for other, name, ident in seen[1]:
-            score = _iou(norm, other)
-            if score > best_iou and name:
-                best, best_iou = f"{name} ({ident})" if ident else name, score
+    @staticmethod
+    def _seat_of(session, box):
+        """Number of the learned seat this person is sitting in, or None."""
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        best, best_d = None, float("inf")
+        for seat in session.seats:
+            dx, dy = abs(cx - seat["cx"]), abs(cy - seat["cy"])
+            if dx < seat["w"] * 0.5 and dy < seat["h"] * 0.5 and dx + dy < best_d:
+                best, best_d = seat["id"], dx + dy
         return best
+
+    @staticmethod
+    def _label(person, short=False):
+        """Simple ID: the seat number once seats are learned, else a person number."""
+        if person.get("seat"):
+            return f"S{person['seat']}" if short else f"Student {person['seat']}"
+        return f"#{person['track']}" if short else f"Person #{person['track']}"
 
     def _event(self, session, frame, event_type, now, detail, person=None, other=None, seat=None,
                extra_box=None, name_hint=None):
         names = []
         for p in (person, other):
             if p is not None:
-                names.append(self._name_for(session, p["box"], frame.shape) or f"student #{p['track']}")
+                names.append(self._label(p))
         if name_hint:
             names.append(name_hint)
         who = " and ".join(names)
@@ -585,9 +596,14 @@ class ExamMonitor:
         overlay = session.overlay
         fresh = time.monotonic() - overlay.get("at", 0) < 2.0
         if fresh:
-            for x1, y1, x2, y2, track in overlay.get("people", []):
+            for x1, y1, x2, y2, track, label in overlay.get("people", []):
                 colour = (0, 0, 255) if track in overlay.get("flagged", ()) else (255, 200, 0)
-                cv2.rectangle(frame, (int(x1 * width), int(y1 * height)), (int(x2 * width), int(y2 * height)), colour, 1)
+                p1, p2 = (int(x1 * width), int(y1 * height)), (int(x2 * width), int(y2 * height))
+                cv2.rectangle(frame, p1, p2, colour, 1)
+                (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+                cv2.rectangle(frame, (p1[0], max(0, p1[1] - th - 6)), (p1[0] + tw + 6, p1[1]), colour, -1)
+                cv2.putText(frame, label, (p1[0] + 3, max(th + 2, p1[1] - 4)), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.45, (0, 0, 0), 1, cv2.LINE_AA)
             for x1, y1, x2, y2 in overlay.get("phones", []):
                 cv2.rectangle(frame, (int(x1 * width), int(y1 * height)), (int(x2 * width), int(y2 * height)), (0, 0, 255), 2)
                 cv2.putText(frame, "phone?", (int(x1 * width), max(12, int(y1 * height) - 4)),

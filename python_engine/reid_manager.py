@@ -146,7 +146,9 @@ class ReIDManager:
         self.metadata_path = os.path.join(self.gallery_dir, "gallery.json")
         os.makedirs(self.snapshot_dir, exist_ok=True)
         os.makedirs(self.gallery_dir, exist_ok=True)
+        self.aliases = {}
         self._load_gallery()
+        self._load_aliases()
         print("\n========================================")
         print("ReIDManager ready")
         print(f"Loaded identities       : " f"{len(self.unknown_gallery)}")
@@ -785,6 +787,7 @@ class ReIDManager:
         bbox = self._clean_bbox(bbox)
         with self.lock:
             self._cleanup_tracks()
+            global_id = self.resolve(global_id)  # an ID may have been merged away
             identity = self.unknown_gallery.get(global_id)
 
             # Face is only allowed to bind to an identity that
@@ -842,8 +845,118 @@ class ReIDManager:
             return True
 
     # =========================================================
-    # FIND OR CREATE
+    # DUPLICATE IDENTITY MERGE
+    #
+    # The same person can get two UNK IDs: e.g. UNK-011 from
+    # the body on CCTV camera B (face too small), then UNK-012
+    # on webcam A where the body looked too different, with the
+    # face saved under UNK-012. Back on B, the face says UNK-012
+    # while the body still strongly says UNK-011 on that same
+    # camera. That disagreement on one track is the evidence
+    # used to merge the two IDs into the older one.
     # =========================================================
+
+    def resolve(self, global_id):
+        """Follow merges: an ID merged away resolves to the ID it was merged into."""
+        aliases = getattr(self, "aliases", {})
+        seen = set()
+        while global_id in aliases and global_id not in seen:
+            seen.add(global_id)
+            global_id = aliases[global_id]
+        return global_id
+
+    def body_evidence(self, embedding, camera_id, exclude=None):
+        """Best body match on this camera, ignoring `exclude`.
+
+        Returns (global_id, score, margin) or (None, 0, 0). Only identities
+        already seen on this camera are eligible, and the same-camera
+        threshold applies, so a cross-camera look-alike cannot qualify.
+        """
+        embedding = self._normalize(embedding)
+        if embedding is None:
+            return (None, 0.0, 0.0)
+        with self.lock:
+            ranked = [(gid, score) for gid, score in self._rank_gallery(embedding) if gid != exclude]
+            if not ranked:
+                return (None, 0.0, 0.0)
+            best_id, best_score = ranked[0]
+            margin = best_score - ranked[1][1] if len(ranked) > 1 else 1.0
+            identity = self.unknown_gallery.get(best_id, {})
+            if camera_id not in identity.get("cameras", set()):
+                return (None, best_score, margin)
+            return (best_id, best_score, margin)
+
+    def _active_elsewhere(self, global_id, except_track, now, window=2.0):
+        return any(
+            key != except_track and state.get("global_id") == global_id
+            and now - state.get("last_seen", 0) <= window
+            for key, state in self.track_states.items()
+        )
+
+    def merge_identities(self, id_a, id_b, reason="", current_track=None):
+        """Merge two UNK identities into the older one (lower number).
+
+        Returns (keep_id, dropped_id) or None when the merge is refused:
+        unknown IDs, the same ID, or both IDs visible right now as two
+        different people.
+        """
+        with self.lock:
+            id_a, id_b = self.resolve(id_a), self.resolve(id_b)
+            if id_a == id_b or id_a not in self.unknown_gallery or id_b not in self.unknown_gallery:
+                return None
+            number = lambda gid: int(re.search(r"(\d+)", gid).group(1)) if re.search(r"(\d+)", gid) else 10**9
+            keep_id, drop_id = sorted((id_a, id_b), key=number)
+            now = time.time()
+            if (self._active_elsewhere(keep_id, current_track, now)
+                    and self._active_elsewhere(drop_id, current_track, now)):
+                print(f"[REID MERGE REFUSED] {keep_id} and {drop_id} are both visible now")
+                return None
+            keep, drop = self.unknown_gallery[keep_id], self.unknown_gallery.pop(drop_id)
+            combined = self._filter_embeddings(list(keep["embeddings"]) + list(drop["embeddings"]))
+            if combined:
+                keep["embeddings"] = combined[-self.max_gallery_embeddings:]
+                keep["prototype"] = self._build_prototype(keep["embeddings"])
+            keep["cameras"] = set(keep.get("cameras", set())) | set(drop.get("cameras", set()))
+            keep["first_seen"] = min(keep.get("first_seen", now), drop.get("first_seen", now))
+            if drop.get("last_seen", 0) > keep.get("last_seen", 0):
+                keep["last_seen"], keep["last_camera"] = drop["last_seen"], drop.get("last_camera")
+            keep["detection_count"] = keep.get("detection_count", 0) + drop.get("detection_count", 0)
+            keep["snapshot_path"] = keep.get("snapshot_path") or drop.get("snapshot_path")
+            for state in self.track_states.values():
+                for field in ("global_id", "candidate_id", "handoff_id"):
+                    if state.get(field) == drop_id:
+                        state[field] = keep_id
+            self.aliases = getattr(self, "aliases", {})
+            self.aliases[drop_id] = keep_id
+            for old, new in list(self.aliases.items()):
+                if new == drop_id:
+                    self.aliases[old] = keep_id
+            try:
+                if os.path.exists(self._embedding_file(drop_id)):
+                    os.remove(self._embedding_file(drop_id))
+                self._save_identity(keep_id)
+                self._save_aliases()
+            except Exception as error:
+                print(f"[REID MERGE SAVE ERROR] {error}")
+            print(f"[REID MERGE] {drop_id} -> {keep_id} {reason}")
+            return (keep_id, drop_id)
+
+    def _aliases_path(self):
+        return os.path.join(self.gallery_dir, "aliases.json")
+
+    def _save_aliases(self):
+        temp = self._aliases_path() + ".tmp"
+        with open(temp, "w", encoding="utf-8") as file:
+            json.dump(getattr(self, "aliases", {}), file, indent=2)
+        os.replace(temp, self._aliases_path())
+
+    def _load_aliases(self):
+        try:
+            with open(self._aliases_path(), "r", encoding="utf-8") as file:
+                data = json.load(file)
+            self.aliases = {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            self.aliases = {}
 
     # =========================================================
     # CAMERA SESSION TRACK RESET
@@ -1193,7 +1306,7 @@ class ReIDManager:
 
     def get_cameras_for(self, global_id):
         with self.lock:
-            identity = self.unknown_gallery.get(global_id)
+            identity = self.unknown_gallery.get(self.resolve(global_id))
             if identity is None:
                 return []
             return list(identity.get("cameras", set()))
@@ -1204,7 +1317,7 @@ class ReIDManager:
 
     def get_snapshot_path(self, global_id):
         with self.lock:
-            identity = self.unknown_gallery.get(global_id)
+            identity = self.unknown_gallery.get(self.resolve(global_id))
             if identity is None:
                 return None
             return identity.get("snapshot_path")

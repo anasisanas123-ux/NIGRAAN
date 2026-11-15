@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 import tempfile
 import threading
 
@@ -50,7 +51,27 @@ class ZoneStore:
             if type(dwell) not in (int,float) or not math.isfinite(dwell) or not 0 <= dwell <= 86400:
                 raise ValueError('Dwell time must be between 0 and 86400 seconds.')
             ids.add(identity)
-            cleaned.append(dict(id=identity, name=name, box=box(zone.get('box')), dwell_seconds=dwell))
+            item = dict(id=identity, name=name, box=box(zone.get('box')), dwell_seconds=dwell)
+            # Access: "closed" (always restricted) or "hours" (open on these
+            # days between open_from and open_to, restricted otherwise).
+            access = zone.get('access', 'closed')
+            if access not in ('closed', 'hours'):
+                raise ValueError('Zone access must be "closed" or "hours".')
+            item['access'] = access
+            if access == 'hours':
+                days = zone.get('open_days', [])
+                if not isinstance(days, list) or any(type(d) is not int or not 0 <= d <= 6 for d in days):
+                    raise ValueError('Open days must be numbers from 0 (Sunday) to 6 (Saturday).')
+                times = []
+                for key in ('open_from', 'open_to'):
+                    value = str(zone.get(key, ''))
+                    if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', value):
+                        raise ValueError('Opening times must look like 08:00.')
+                    times.append(value)
+                if times[0] == times[1]:
+                    raise ValueError('Opening and closing times must differ.')
+                item.update(open_days=sorted(set(days)), open_from=times[0], open_to=times[1])
+            cleaned.append(item)
         return {'recognition': recognition, 'restricted': cleaned}
 
     def _apply(self, camera, value):
@@ -87,11 +108,12 @@ class ZoneStore:
     def annotate(self, camera, frame):
         import cv2
         value = self.get(camera)
-        if not value['recognition'] and not value['restricted']:
+        # Restricted zones are drawn by the restricted-area monitor, with their state.
+        if not value['recognition']:
             return frame
         output = frame.copy()
         height, width = output.shape[:2]
-        boxes = [(z['box'], z['name'], (60,170,255)) for z in value['restricted']]
+        boxes = []
         if value['recognition']:
             boxes.append((value['recognition'], 'Recognition', (255,210,80)))
         for box, name, color in boxes:

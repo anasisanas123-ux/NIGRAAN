@@ -108,6 +108,25 @@ module.exports = function mediaRoutes(searchManager) {
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid report.' });
     try { res.json({ success: true, data: (await engine.request('GET', `/exam/reports/${req.params.id}`)).data }); } catch (e) { fail(res, e); }
   });
+  router.delete('/exams/reports/:id', async (req, res) => {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(req.params.id)) return res.status(400).json({ success: false, error: 'Invalid report.' });
+    try {
+      await engine.request('DELETE', `/exam/reports/${req.params.id}`);
+      req.app.get('io')?.emit('exam_changed');
+      res.json({ success: true });
+    } catch (e) { fail(res, e); }
+  });
+
+  // ---------------- restricted areas (no recognition; own person detector)
+  router.get('/restricted/status', async (req, res) => {
+    try { res.json({ success: true, data: (await engine.request('GET', '/restricted/status')).data }); } catch (e) { fail(res, e); }
+  });
+  router.get('/restricted/log', async (req, res) => {
+    const date = String(req.query.date || '');
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ success: false, error: 'Use a date like 2026-11-15.' });
+    try { res.json({ success: true, data: (await engine.request('GET', `/restricted/log${date ? `?date=${date}` : ''}`)).data }); }
+    catch (e) { fail(res, e); }
+  });
   router.post('/exams/:camera/:action', async (req, res) => {
     if (!['start', 'stop', 'relearn'].includes(req.params.action)) return res.status(404).json({ success: false, error: 'Unknown action.' });
     if (!CAMERA.test(req.params.camera)) return res.status(400).json({ success: false, error: 'Invalid camera.' });
@@ -125,11 +144,12 @@ module.exports = function mediaRoutes(searchManager) {
 // Static media with a type whitelist and a containment check. sendFile
 // supports HTTP range requests, so videos can be seeked in the browser.
 module.exports.mediaHandler = function mediaHandler(req, res) {
-  const roots = { recordings: P.RECORDINGS_DIR, uploads: P.UPLOADS_DIR, index: P.SEARCH_INDEX_DIR, exams: P.EXAMS_DIR };
+  const roots = { recordings: P.RECORDINGS_DIR, uploads: P.UPLOADS_DIR, index: P.SEARCH_INDEX_DIR, exams: P.EXAMS_DIR,
+    restricted: P.RESTRICTED_DIR };
   const root = roots[req.params.kind];
   const rest = Array.isArray(req.params.rest) ? req.params.rest.join('/') : String(req.params.rest || '');
   const ext = path.extname(rest).toLowerCase();
-  const allowed = req.params.kind === 'index' || req.params.kind === 'exams' ? new Set(['.jpg']) : VIDEO_TYPES;
+  const allowed = ['index', 'exams', 'restricted'].includes(req.params.kind) ? new Set(['.jpg']) : VIDEO_TYPES;
   if (!root || !allowed.has(ext)) return res.status(404).end();
   const target = path.resolve(root, rest);
   if (!target.startsWith(path.resolve(root) + path.sep)) return res.status(404).end();

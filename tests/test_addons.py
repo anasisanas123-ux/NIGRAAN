@@ -160,7 +160,29 @@ class ExamRuleTests(unittest.TestCase):
         frames = [(t / 2, [turned(100), facing(400)], []) for t in range(0, 6)]
         self.assertEqual(self.run_frames(frames), [])
         self.assertEqual(self.run_frames([(3.1, [turned(100), facing(400)], [])]), ["exam_looking_around"])
-        self.assertIn("student #1", self.session.events[0]["who"])
+        # Seats are learned after 2 s here, so the student is called by seat number.
+        self.assertEqual(self.session.events[0]["who"], "Student 1")
+
+    def test_people_get_simple_ids_before_and_after_seat_learning(self):
+        self.run_frames([(0, [facing(100), facing(400)], [])])
+        labels = [p[5] for p in self.session.overlay["people"]]
+        self.assertEqual(labels, ["#1", "#2"])
+        self.run_frames([(t / 2, [facing(100), facing(400)], []) for t in range(1, 7)])
+        labels = sorted(p[5] for p in self.session.overlay["people"])
+        self.assertEqual(labels, ["S1", "S2"])
+
+    def test_exam_pauses_recognition_flag_and_report_delete(self):
+        self.assertFalse(self.monitor.is_active("cam_a"))
+        self.monitor._sessions["cam_a"] = self.session
+        self.assertTrue(self.monitor.is_active("cam_a"))
+        with self.assertRaises(ValueError):
+            self.monitor.delete_report(self.session.id)  # still running
+        self.monitor.stop("cam_a")
+        self.assertFalse(self.monitor.is_active("cam_a"))
+        self.assertTrue(self.monitor.delete_report(self.session.id))
+        self.assertEqual(self.monitor.reports(), [])
+        self.assertFalse(self.monitor.delete_report(self.session.id))
+        self.assertFalse(self.monitor.delete_report("../../etc"))
 
     def test_left_seat_after_learning(self):
         both = [facing(100), facing(400)]
@@ -189,6 +211,140 @@ class ExamRuleTests(unittest.TestCase):
         self.assertEqual(listed[0]["id"], self.session.id)
         self.assertNotIn("events", listed[0])
         self.assertEqual(self.monitor.report(self.session.id)["counts"], {"exam_phone": 1})
+
+
+class RestrictedAreaTests(unittest.TestCase):
+    def setUp(self):
+        from python_engine import restricted_monitor as rm
+        self.rm = rm
+        self.folder = tempfile.mkdtemp()
+        config = types.SimpleNamespace(DATA_DIR=self.folder, CAMERA_SOURCES={"cam_a": 0})
+        self.zone = {"id": "lab", "name": "Server room", "box": [0.5, 0.0, 1.0, 1.0], "dwell_seconds": 0,
+                     "access": "closed"}
+        store = types.SimpleNamespace(get=lambda cam: {"recognition": [0, 0, 0.4, 1], "restricted": [self.zone]})
+        self.monitor = rm.RestrictedAreaMonitor(config, store)
+        self.frame = np.zeros((480, 640, 3), np.uint8)
+        self.inside = [0.6, 0.2, 0.8, 0.9]    # outside the recognition zone, on purpose
+        self.outside = [0.05, 0.2, 0.25, 0.9]
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_anyone_inside_a_closed_area_is_alerted_and_logged(self):
+        m = self.monitor
+        m.evaluate("cam_a", self.frame, [self.outside], [self.zone], 0)
+        m.evaluate("cam_a", self.frame, [self.inside], [self.zone], 1)
+        self.assertEqual(m.snapshot(), [], "one frame is not enough")
+        m.evaluate("cam_a", self.frame, [self.inside, self.outside], [self.zone], 1.5)
+        alerts = m.snapshot()
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["event_type"], "restricted_area_entry")
+        self.assertIn("Server room", alerts[0]["description"])
+        m.evaluate("cam_a", self.frame, [self.inside, [0.7, 0.1, 0.95, 0.9]], [self.zone], 2)
+        m.evaluate("cam_a", self.frame, [], [self.zone], 3)
+        m.evaluate("cam_a", self.frame, [], [self.zone], 6.5)   # gone longer than the exit grace
+        today = datetime.now().strftime("%Y-%m-%d")
+        log = m.log(today)
+        self.assertEqual(len(log), 1)
+        self.assertEqual(log[0]["max_people"], 2)
+        self.assertIsNotNone(log[0]["left_at"])
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, "restricted_log", log[0]["snapshot"])))
+        self.assertEqual(len(m.snapshot()), 1, "no repeat alert within the repeat interval")
+
+    def test_opening_hours(self):
+        zone = {"access": "hours", "open_days": [1, 2, 3, 4, 5], "open_from": "08:00", "open_to": "17:00"}
+        monday_10 = datetime(2026, 11, 16, 10, 0)
+        monday_18 = datetime(2026, 11, 16, 18, 0)
+        sunday_10 = datetime(2026, 11, 15, 10, 0)
+        self.assertFalse(self.rm.zone_is_restricted(zone, monday_10))
+        self.assertTrue(self.rm.zone_is_restricted(zone, monday_18))
+        self.assertTrue(self.rm.zone_is_restricted(zone, sunday_10))
+        self.assertTrue(self.rm.zone_is_restricted({"access": "closed"}, monday_10))
+        night = {"access": "hours", "open_days": [0, 1, 2, 3, 4, 5, 6], "open_from": "22:00", "open_to": "06:00"}
+        self.assertFalse(self.rm.zone_is_restricted(night, datetime(2026, 11, 16, 23, 0)))
+        self.assertTrue(self.rm.zone_is_restricted(night, datetime(2026, 11, 16, 12, 0)))
+        self.assertIn("Mon", self.rm.describe_access(zone))
+
+    def test_zone_store_validates_hours(self):
+        from python_engine.zone_store import ZoneStore
+        settings = types.SimpleNamespace(CAMERA_SOURCES={"a": 0}, DETECTION_ZONE={}, BEHAVIOR_RESTRICTED_ZONES={},
+                                         DATA_DIR=self.folder)
+        store = ZoneStore(settings, os.path.join(self.folder, "zones.json"))
+        good = {"id": "z", "name": "Lab", "box": [0, 0, 0.5, 0.5], "access": "hours",
+                "open_days": [5, 1, 1], "open_from": "08:00", "open_to": "17:00"}
+        saved = store.save("a", {"recognition": None, "restricted": [good]})["restricted"][0]
+        self.assertEqual(saved["open_days"], [1, 5])
+        for bad in ({"open_from": "8am"}, {"open_days": [7]}, {"access": "sometimes"}, {"open_to": "08:00"}):
+            with self.assertRaises(ValueError):
+                store.save("a", {"recognition": None, "restricted": [{**good, **bad}]})
+
+
+class UnknownMergeTests(unittest.TestCase):
+    """One person given UNK-001 on camera B and UNK-002 on camera A."""
+
+    def setUp(self):
+        import config
+        from python_engine.reid_manager import ReIDManager
+        from python_engine.anonymous_face_reid import AnonymousFaceReID
+        self.folder = tempfile.mkdtemp()
+        self.saved_data_dir = config.DATA_DIR
+        config.DATA_DIR = self.folder
+        self.addCleanup(setattr, config, "DATA_DIR", self.saved_data_dir)
+        self.ReIDManager = ReIDManager
+        self.reid = ReIDManager()
+        self.faces = AnonymousFaceReID(gallery_dir=os.path.join(self.folder, "faces"))
+        rng = np.random.default_rng(0)
+        self.body_b = unit(rng.normal(size=512))          # how camera B sees the person
+        self.body_a = unit(rng.normal(size=512))          # how camera A sees them (very different)
+        self.stranger = unit(rng.normal(size=512))
+        self.face = unit(rng.normal(size=512))
+        self.id_b = self.reid._create_identity(self.body_b, "cam_b")            # UNK-001, body only
+        self.id_a = self.reid._create_identity(self.body_a, "cam_a")            # UNK-002
+        self.id_x = self.reid._create_identity(self.stranger, "cam_b")          # UNK-003, someone else
+        self.faces.add(self.id_a, self.face)                                    # face saved on A
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_body_evidence_only_counts_identities_seen_on_that_camera(self):
+        found, score, margin = self.reid.body_evidence(self.body_b, "cam_b", exclude=self.id_a)
+        self.assertEqual(found, self.id_b)
+        self.assertGreater(score, 0.99)
+        self.assertGreater(margin, 0.5)
+        # Same body on camera A: UNK-001 was never seen there, so no evidence.
+        self.assertIsNone(self.reid.body_evidence(self.body_b, "cam_a", exclude=self.id_a)[0])
+
+    def test_merge_keeps_older_id_and_combines_everything(self):
+        self.reid.track_states["cam_a_7"] = {"global_id": self.id_a, "last_seen": time.time()}
+        keep, drop = self.reid.merge_identities(self.id_a, self.id_b, current_track="cam_b_9")
+        self.assertEqual((keep, drop), ("UNK-001", "UNK-002"))
+        self.assertNotIn(drop, self.reid.unknown_gallery)
+        self.assertEqual(self.reid.get_cameras_for(drop), self.reid.get_cameras_for(keep))
+        self.assertEqual(set(self.reid.get_cameras_for(keep)), {"cam_a", "cam_b"})
+        self.assertEqual(self.reid.resolve(drop), keep)
+        self.assertEqual(self.reid.track_states["cam_a_7"]["global_id"], keep)
+        self.assertFalse(os.path.exists(self.reid._embedding_file(drop)))
+        # Both views now match the kept ID on both cameras.
+        self.assertEqual(self.reid.body_evidence(self.body_a, "cam_a")[0], keep)
+        self.assertEqual(self.reid.body_evidence(self.body_b, "cam_b")[0], keep)
+        # Face samples follow, and a face bind to the old ID lands on the kept one.
+        self.assertEqual(self.faces.merge(keep, drop), 1)
+        self.assertEqual(self.faces.match(self.face)[0], keep)
+        self.assertTrue(self.reid.bind_track_identity("cam_b_10", drop, "cam_b"))
+        self.assertEqual(self.reid.track_states["cam_b_10"]["global_id"], keep)
+        # Merges survive a restart.
+        restarted = self.ReIDManager()
+        self.assertEqual(restarted.resolve(drop), keep)
+        self.assertNotIn(drop, restarted.unknown_gallery)
+
+    def test_merge_refused_when_both_ids_are_visible_as_two_people(self):
+        now = time.time()
+        self.reid.track_states["cam_a_1"] = {"global_id": self.id_a, "last_seen": now}
+        self.reid.track_states["cam_b_2"] = {"global_id": self.id_b, "last_seen": now}
+        self.assertIsNone(self.reid.merge_identities(self.id_a, self.id_b, current_track="cam_b_3"))
+        self.assertIn(self.id_a, self.reid.unknown_gallery)
+        self.assertIsNone(self.reid.merge_identities(self.id_a, self.id_a))
+        self.assertIsNone(self.reid.merge_identities(self.id_a, "UNK-999"))
 
 
 class RecorderTests(unittest.TestCase):

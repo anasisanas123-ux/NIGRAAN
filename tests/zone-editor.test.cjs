@@ -38,9 +38,22 @@ test('drawing uses normalized displayed-image coordinates and explicit save pers
   assert.equal(requests.filter(v=>v.method==='PUT').length,0,'unadded drawing cannot silently be lost on save');
   el('add').onclick(); await el('save').onclick();
   const saved = JSON.parse(requests.find(v=>v.method==='PUT').body);
-  assert.deepEqual(saved.restricted[0],{id:'test-zone',name:'Door',box:[.25,.25,.75,.75],dwell_seconds:12});
+  assert.deepEqual(saved.restricted[0],{id:'test-zone',name:'Door',box:[.25,.25,.75,.75],dwell_seconds:12,access:'closed'});
   assert.equal(saved.recognition,null);
   assert.match(el('message').textContent,/Saved/);
+});
+
+test('a restricted area can be open during set hours',async()=>{
+  const {context,requests,el} = setup();
+  await context.window.openZoneEditor('cam_a');
+  el('kind').value='restricted';el('name').value='Lab';el('dwell').value='2';
+  el('access').value='hours';el('from').value='08:00';el('to').value='17:00';
+  for (const d of [1,2,3,4,5]) el(`day-${d}`).checked=true;
+  el('canvas').onpointerdown({clientX:220,clientY:140,pointerId:1});
+  el('canvas').onpointermove({clientX:620,clientY:340});el('canvas').onpointerup();
+  el('add').onclick(); await el('save').onclick();
+  const zone = JSON.parse(requests.find(v=>v.method==='PUT').body).restricted[0];
+  assert.deepEqual([zone.access,zone.open_days,zone.open_from,zone.open_to],['hours',[1,2,3,4,5],'08:00','17:00']);
 });
 
 test('reverse drag clamps coordinates and recognition zone can be removed',async()=>{

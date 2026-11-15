@@ -26,6 +26,50 @@ router.post('/ingest', async (req, res) => {
   }
 });
 
+// The engine found that two unknown IDs are the same person (e.g. UNK-012 was
+// created on camera A for someone already known as UNK-011 on camera B).
+// Rewrite the history so the log shows one ID.
+router.post('/merge', async (req, res) => {
+  const { keep, drop } = req.body || {};
+  const valid = id => /^UNK-\d{1,6}$/.test(String(id || ''));
+  if (!valid(keep) || !valid(drop) || keep === drop) {
+    return res.status(400).json({ success: false, error: 'keep and drop must be two different UNK IDs.' });
+  }
+  try {
+    const Unknown = require('../models/Unknown');
+    const Detection = require('../models/Detection');
+    // Names first (only where the name is the ID itself), then the ID fields.
+    await Detection.updateMany({ global_person_id: drop, person_name: drop }, { $set: { person_name: keep } });
+    await Detection.updateMany({ global_person_id: drop, student_name: drop }, { $set: { student_name: keep } });
+    const moved = await Detection.updateMany({ global_person_id: drop }, { $set: { global_person_id: keep, person_id: keep } });
+
+    const [kept, dropped] = await Promise.all([
+      Unknown.findOne({ global_id: keep }).lean(), Unknown.findOne({ global_id: drop }).lean(),
+    ]);
+    if (dropped) {
+      if (kept) {
+        const firstSeen = [kept.first_seen, dropped.first_seen].filter(Boolean).sort((a, b) => a - b)[0];
+        const latest = new Date(dropped.last_seen) > new Date(kept.last_seen) ? dropped : kept;
+        await Unknown.updateOne({ global_id: keep }, {
+          $set: { first_seen: firstSeen, last_seen: latest.last_seen, last_camera: latest.last_camera,
+            snapshot_path: kept.snapshot_path || dropped.snapshot_path },
+          $inc: { detection_count: dropped.detection_count || 0 },
+          $addToSet: { cameras_seen: { $each: dropped.cameras_seen || [] },
+            local_tracker_ids: { $each: dropped.local_tracker_ids || [] } },
+        });
+        await Unknown.deleteOne({ global_id: drop });
+      } else {
+        await Unknown.updateOne({ global_id: drop }, { $set: { global_id: keep, tracker_id: keep } });
+      }
+    }
+    req.app.get('io')?.emit('unknown_merged', { keep, drop });
+    console.log(`Unknown IDs merged: ${drop} -> ${keep} (${moved.modifiedCount} log entries updated)`);
+    res.json({ success: true, data: { keep, drop, detections_updated: moved.modifiedCount } });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 router.get('/stats', async (req, res) => {
   try {
     const Unknown = require('../models/Unknown');

@@ -639,3 +639,23 @@ class AnonymousFaceReID:
             return list(
                 self.gallery.keys()
             )
+
+
+    # =========================================================
+    # MERGE (duplicate UNK IDs of one person)
+    # =========================================================
+
+    def merge(self, keep_id, drop_id):
+        """Move drop_id's face samples into keep_id and delete drop_id."""
+        with self.lock:
+            moved = self.gallery.pop(drop_id, [])
+            if moved:
+                samples = self.gallery.setdefault(keep_id, []) + moved
+                self.gallery[keep_id] = samples[-self.max_embeddings:]
+                self._save_identity(keep_id)
+            try:
+                self._identity_path(drop_id).unlink(missing_ok=True)
+            except Exception as e:
+                print(f"[ANON FACE MERGE ERROR] {drop_id}: {e}")
+            print(f"[ANON FACE MERGE] {drop_id} -> {keep_id} samples={len(moved)}")
+            return len(moved)

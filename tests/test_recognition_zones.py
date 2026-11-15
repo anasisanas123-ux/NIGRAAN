@@ -54,7 +54,7 @@ class ZoneTests(unittest.TestCase):
         self.path = str(Path(self.directory.name)/'zones.json')
         self.settings = SimpleNamespace(CAMERA_SOURCES={'a':0,'b':1},DETECTION_ZONE={},BEHAVIOR_RESTRICTED_ZONES={})
         self.store = ZoneStore(self.settings,self.path)
-        self.value = {'recognition':[.1,.2,.8,.9],'restricted':[{'id':'door','name':'Door','box':[.2,.3,.4,.5],'dwell_seconds':2}]}
+        self.value = {'recognition':[.1,.2,.8,.9],'restricted':[{'id':'door','name':'Door','box':[.2,.3,.4,.5],'dwell_seconds':2,'access':'closed'}]}
 
     def test_persistence_isolation_and_clear(self):
         self.store.save('a',self.value)

@@ -15,7 +15,7 @@ from python_engine.identity_cache import (
 )
 from python_engine.gait_pose import GaitPoseExtractor
 from python_engine.gait_signature import GaitSignatureEngine
-from python_engine.runtime_helpers import post_detection, emb_valid
+from python_engine.runtime_helpers import post_detection, post_unknown_merge, emb_valid
 from python_engine.runtime_settings import (
     NEW_UNK_MIN_BODY_CONF,
     ANON_FACE_HOLD_MIN_SCORE,
@@ -40,6 +40,7 @@ from python_engine.engine_api import (
     zone_store,
     exam_monitor,
     recorder,
+    restricted_monitor,
 )
 
 
@@ -169,7 +170,7 @@ def camera_worker(cam_id, source, result_queue, context):
         recognizer,
         publish_preview,
         # Recorder last, so the REC marker is drawn on top. Both receive raw frames.
-        (violence_classifier, weapon_detector, exam_monitor, recorder),
+        (violence_classifier, weapon_detector, restricted_monitor, exam_monitor, recorder),
         zone_store,
     )
     preview.thread.start()
@@ -185,6 +186,7 @@ def camera_worker(cam_id, source, result_queue, context):
         return
     last_sequence = 0
     dropped_frames = 0
+    exam_paused = False
 
     # Current physical camera session.
     camera_generation = packet.generation
@@ -544,6 +546,23 @@ def camera_worker(cam_id, source, result_queue, context):
             dropped_frames += max(0, packet.sequence - last_sequence - 1)
         last_sequence = packet.sequence
         frame = packet.frame
+
+        # Exam mode: no recognition on this camera while an exam runs.
+        # The exam monitor and the restricted-area monitor still receive
+        # every frame through the preview.
+        if exam_monitor.is_active(cam_id):
+            if not exam_paused:
+                exam_paused = True
+                print(f"{cam_id}: exam running, recognition paused on this camera.")
+            last_result = []
+            preview.submit(packet, [])
+            update_analysis(cam_id, [], frame.shape[:2], {"exam_mode": True, "processed_fps": 0.0})
+            continue
+        if exam_paused:
+            exam_paused = False
+            body_detector.reset_camera(cam_id)  # fresh tracks after the exam
+            print(f"{cam_id}: exam ended, recognition resumed.")
+
         inference_started = time.perf_counter()
         face_due = time.monotonic() - last_face_inference >= config.FACE_INFERENCE_INTERVAL
         face_ms = 0.0
@@ -1097,6 +1116,8 @@ def camera_worker(cam_id, source, result_queue, context):
                 # USE RECENT CONFIRMED UNKNOWN CACHE
                 # =============================================
                 if skip_reid:
+                    # Follow a merge made on any camera since this was cached.
+                    cached_unk["global_id"] = reid.resolve(cached_unk["global_id"])
                     global_id = cached_unk["global_id"]
                     reid_score = cached_unk.get("score", 0.0)
                     reid_cameras = cached_unk.get("cameras", [cam_id])
@@ -1341,6 +1362,43 @@ def camera_worker(cam_id, source, result_queue, context):
                                 near_face_holds.pop(tracker_key, None)
                                 near_face_hold_active = False
                                 near_face_hold_candidate = None
+
+                                # -----------------------------------
+                                # DUPLICATE ID CHECK
+                                # Face says X, but the body strongly
+                                # says another ID Y on THIS camera:
+                                # one person was given two IDs
+                                # (e.g. on two cameras). Merge them
+                                # into the older ID.
+                                # -----------------------------------
+                                if emb_valid(body_emb):
+                                    (body_id, body_score, body_margin) = reid.body_evidence(
+                                        body_emb, cam_id, exclude=face_global_id
+                                    )
+                                    if (
+                                        body_id is not None
+                                        and body_score >= reid.same_camera_threshold
+                                        and body_margin >= reid.min_margin
+                                    ):
+                                        merged = reid.merge_identities(
+                                            face_global_id,
+                                            body_id,
+                                            reason=(
+                                                f"face={face_global_id}:{face_reid_score:.3f} "
+                                                f"body={body_id}:{body_score:.3f} on {cam_id}"
+                                            ),
+                                            current_track=tracker_key,
+                                        )
+                                        if merged:
+                                            (keep_id, drop_id) = merged
+                                            anonymous_face_reid.merge(keep_id, drop_id)
+                                            face_global_id = keep_id
+                                            threading.Thread(
+                                                target=post_unknown_merge,
+                                                args=(keep_id, drop_id),
+                                                daemon=True,
+                                            ).start()
+
                                 face_bound = reid.bind_track_identity(
                                     track_key=tracker_key,
                                     global_id=face_global_id,

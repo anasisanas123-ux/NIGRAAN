@@ -949,6 +949,18 @@ body::after{
       <button class="clear-btn" type="button" onclick="loadCameraHealth()">Refresh</button>
     </div>
     <div id="zone-summary" class="zone-grid"><div class="placeholder">Loading camera zones…</div></div>
+    <section class="panel x-section" style="margin-top:14px">
+      <div class="panel-hdr">Restricted areas</div>
+      <div class="x-pad">
+        <p class="x-note">Anyone inside a restricted area while it is closed is logged, whoever they are (no face recognition). Draw areas and set opening hours with <strong>Set zones</strong> under a live camera.</p>
+        <div id="restricted-now" class="x-grid" style="margin-bottom:12px"></div>
+        <form class="x-toolbar" onsubmit="event.preventDefault();loadRestrictedLog()">
+          <label>Date<input id="restricted-date" type="date"></label>
+          <button class="add-btn" type="submit">Show log</button>
+        </form>
+        <div id="restricted-log" class="x-list"></div>
+      </div>
+    </section>
     <p class="zone-setup-note" id="zone-setup-note">Define normalized regions in <code>config.py</code> under <code>DETECTION_ZONE</code>. Occupancy updates from currently tracked identities; dwell is an estimate while a track remains in that region.</p>
   </div>
 
@@ -1043,7 +1055,7 @@ body::after{
           <label>Camera<select id="exam-camera"></select></label>
           <button class="add-btn" type="submit">Start exam</button>
         </form>
-        <p class="x-note">When the session starts, students should already be seated: the first 15 seconds are used to learn where the seats are. Use &ldquo;Re-learn seats&rdquo; if students were still moving. Snapshots of each cue are saved with the report.</p>
+        <p class="x-note">The exam opens in its own window. While it runs, face recognition is switched off on that camera: students are numbered by seat (S1, S2, …) and only cheating cues are checked. Students should already be seated when you start: the first 15 seconds are used to learn the seats. Use &ldquo;Re-learn seats&rdquo; if they were still moving. Snapshots of each cue are saved with the report.</p>
         <p id="exam-status" class="history-status" role="status"></p>
       </div>
     </section>
@@ -1317,7 +1329,7 @@ function showDashTab(id,btn){
   if(id==='students') loadStudents();
   if(id==='visitors') loadVisitors();
   if(id==='history') loadHistory();
-  if(id==='zones') loadCameraHealth();
+  if(id==='zones'){ loadCameraHealth(); loadRestrictedPanel(); }
   if(id==='activity'){ loadBehaviorAlerts(); loadNotificationStatus(); }
   if(id==='attendance') loadAttendanceTab();
   if(id==='recordings') loadRecordingsTab();
@@ -2259,13 +2271,16 @@ async function refreshExamActive(){
   root.innerHTML=active.map(s=>`<section class="panel x-section"><div class="panel-hdr"><span class="rec-dot"></span>${escHtml(s.name)} · ${escHtml(camLabel(s.camera_id))}<span class="muted-count">started ${escHtml(fmtTime(s.started_at))}</span></div>
     <div class="x-pad"><div class="x-meta">${s.learning_seats?'Learning seat positions…':`${s.seats} seats learned`} · up to ${s.max_people} people seen</div>
     <div class="x-counts">${examCounts(s.counts)}</div>
-    <div class="x-actions" style="justify-content:flex-start;margin-top:10px"><button class="x-btn" onclick="examAction('${escHtml(s.camera_id)}','relearn')">Re-learn seats</button><button class="x-btn danger" onclick="examAction('${escHtml(s.camera_id)}','stop')">&#9632; End exam</button></div>
+    <div class="x-actions" style="justify-content:flex-start;margin-top:10px"><button class="x-btn primary" onclick="openExamWindow('${escHtml(s.camera_id)}')">&#10697; Open exam window</button><button class="x-btn" onclick="examAction('${escHtml(s.camera_id)}','relearn')">Re-learn seats</button><button class="x-btn danger" onclick="examAction('${escHtml(s.camera_id)}','stop')">&#9632; End exam</button></div>
     ${examEvents(s)}</div></section>`).join('');
 }
 async function startExam(){
-  const st=document.getElementById('exam-status');
-  try{await api(`/api/exams/${encodeURIComponent(document.getElementById('exam-camera').value)}/start`,{method:'POST',body:{name:document.getElementById('exam-name').value}});st.textContent='Exam started.';refreshExamActive();}
-  catch(e){st.textContent=e.message;}
+  const st=document.getElementById('exam-status'), cam=document.getElementById('exam-camera').value;
+  // Open the window now, inside the click, so the browser does not block it.
+  const win=openExamWindow(cam);
+  try{await api(`/api/exams/${encodeURIComponent(cam)}/start`,{method:'POST',body:{name:document.getElementById('exam-name').value}});
+    st.textContent=win?'Exam started in its own window. Face recognition is paused on this camera until the exam ends.':'Exam started. Allow pop-ups, then use “Open exam window”.';refreshExamActive();}
+  catch(e){st.textContent=e.message; if(win) win.close();}
 }
 async function examAction(cam,action){
   if(action==='stop'&&!confirm('End this exam session? The report will be saved.')) return;
@@ -2277,7 +2292,7 @@ async function loadExamReports(){
   try{
     const list=(await api('/api/exams/reports')).filter(r=>!r.active);
     root.innerHTML=list.length?list.map(r=>`<div class="x-row" style="grid-template-columns:minmax(0,1fr) auto"><div><strong>${escHtml(r.name)}</strong><div class="x-meta">${escHtml(camLabel(r.camera_id))} · ${escHtml(fmtDateTime(r.started_at))}–${escHtml(fmtTime(r.ended_at))}</div><div class="x-counts">${examCounts(r.counts)}</div></div>
-      <div class="x-actions"><button class="x-btn" onclick="showExamReport('${escHtml(r.id)}')">Open report</button></div></div><div id="exam-report-${escHtml(r.id)}"></div>`).join(''):'<div class="placeholder">No finished exams yet.</div>';
+      <div class="x-actions"><button class="x-btn" onclick="showExamReport('${escHtml(r.id)}')">Open report</button><button class="x-btn danger" onclick="deleteExamReport('${escHtml(r.id)}','${escHtml(r.name.replace(/['\\]/g,''))}')">Delete</button></div></div><div id="exam-report-${escHtml(r.id)}"></div>`).join(''):'<div class="placeholder">No finished exams yet.</div>';
   }catch(e){root.innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`;}
 }
 async function showExamReport(id){
@@ -2288,6 +2303,48 @@ async function showExamReport(id){
     slot.innerHTML=`<div class="x-card" style="margin-bottom:6px"><div class="x-meta">${r.frames_analysed} frames analysed · ${r.seats} seats · up to ${r.max_people} people. Cues are prompts to review, not proof of cheating.</div>${examEvents(r)}
       <div class="x-actions" style="justify-content:flex-start;margin-top:10px"><button class="x-btn" onclick="window.print()">Print</button></div></div>`;}
   catch(e){slot.innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`;}
+}
+
+// ==== Restricted areas (Zones tab) ====
+let restrictedTimer=null;
+async function loadRestrictedPanel(){
+  const d=document.getElementById('restricted-date'); if(!d.value) d.value=todayLocal();
+  await Promise.all([loadRestrictedNow(),loadRestrictedLog()]);
+  clearInterval(restrictedTimer);
+  restrictedTimer=setInterval(()=>{ if(isActiveTab('zones')) loadRestrictedNow(); else clearInterval(restrictedTimer); },4000);
+}
+async function loadRestrictedNow(){
+  const root=document.getElementById('restricted-now');
+  try{
+    const s=await api('/api/restricted/status');
+    const zones=Object.entries(s.cameras||{}).flatMap(([cam,list])=>list.map(z=>({...z,cam})));
+    root.innerHTML=(s.state==='load_error'?`<div class="placeholder">Person detector failed: ${escHtml(s.error)}</div>`:'')+
+      (zones.length?zones.map(z=>`<div class="x-card"><h3>${escHtml(z.name)}</h3><div class="x-meta">${escHtml(camLabel(z.cam))} · ${escHtml(z.access)}</div>
+        <div class="x-counts">${z.people_inside?`<span class="x-badge bad">${z.people_inside} inside now</span>`:z.restricted_now?'<span class="x-badge warn">Closed · empty</span>':'<span class="x-badge ok">Open now</span>'}</div></div>`).join('')
+      :'<div class="placeholder">No restricted areas yet.</div>');
+  }catch(e){root.innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`;}
+}
+async function loadRestrictedLog(){
+  const root=document.getElementById('restricted-log'), date=document.getElementById('restricted-date').value||todayLocal();
+  try{
+    const visits=await api(`/api/restricted/log?date=${encodeURIComponent(date)}`);
+    root.innerHTML=visits.length?visits.map(v=>`<div class="x-row">
+      ${v.snapshot?`<img src="/media/restricted/${escHtml(v.snapshot)}" alt="" style="width:96px;height:60px;object-fit:cover;border-radius:6px;cursor:pointer" onclick="openMedia({title:'${escHtml(v.zone_name.replace(/'/g,''))}',image:'/media/restricted/${escHtml(v.snapshot)}'})">`:'<span></span>'}
+      <div><strong>${escHtml(v.zone_name)}</strong> · ${escHtml(camLabel(v.camera_id))}
+        <div class="x-meta">Entered ${escHtml(fmtTime(v.entered_at))} · ${v.left_at?`left ${escHtml(fmtTime(v.left_at))} (${escHtml(fmtDuration(v.duration_seconds))})`:'<span style="color:var(--red)">still inside</span>'} · up to ${v.max_people} ${v.max_people===1?'person':'people'}</div>
+        <div class="x-meta">${escHtml(v.access)}</div></div><span></span></div>`).join('')
+      :'<div class="placeholder">No one entered a closed restricted area on this day.</div>';
+  }catch(e){root.innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`;}
+}
+
+// ==== Exam: separate window and report deletion ====
+function openExamWindow(cam){
+  return window.open(`/exam-view.html?camera=${encodeURIComponent(cam)}`,`exam_${cam}`,'width=1280,height=820');
+}
+async function deleteExamReport(id,name){
+  if(!confirm(`Delete the report "${name}" and its snapshots? This cannot be undone.`)) return;
+  try{await api(`/api/exams/reports/${encodeURIComponent(id)}`,{method:'DELETE'});loadExamReports();}
+  catch(e){alert(e.message);}
 }
 
 let socketInited=false;
@@ -2301,6 +2358,11 @@ function initSocket(){
   socket.on('new_detection',d=>{ const added=addLog(d,true); if(added&&!d.is_known){ const gid=d.global_person_id||d.person_id||d.student_id||d.tracker_id; addAlert('danger','Unknown person detected',`${d.student_name||d.person_name||'Unknown'} on ${d.camera_id} — ID: ${gid||'—'}`,`${gid||''}:${d.camera_id||''}:${d.event_type||''}`); } });
   socket.on('cross_camera',d=>{ cross++; flash('card-cross'); updateStats(); addAlert('info','Cross-camera match',`${d.global_id} tracked on ${(d.cameras||[]).join(' → ')}`); });
   socket.on('behavior_alert',handleBehaviorAlert);
+  socket.on('unknown_merged',m=>{
+    // One person had two unknown IDs; the older one is kept everywhere.
+    document.querySelectorAll('#log-body .log-name').forEach(el=>{ if(el.textContent===m.drop) el.textContent=m.keep; });
+    addAlert('info','Unknown IDs merged',escHtml(`${m.drop} is the same person as ${m.keep}; the log now shows ${m.keep}.`));
+  });
   let sightingRefresh=null;
   socket.on('sightings',()=>{ if(!isActiveTab('attendance')) return; clearTimeout(sightingRefresh); sightingRefresh=setTimeout(()=>{ loadAttendanceToday(); if(document.getElementById('att-date').value===todayLocal()) loadAttendanceReport(true); },1500); });
   let indexRefresh=null;

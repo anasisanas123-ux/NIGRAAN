@@ -25,6 +25,26 @@ def post_detection(data):
         print(f"[LOG ERROR] " f"{e}")
 
 
+def post_unknown_merge(keep_id, drop_id):
+    """Tell the dashboard that drop_id is the same person as keep_id, so it
+    rewrites that person's log history. Retries briefly if it is busy."""
+    import time
+
+    url = f"{config.NODE_API_URL}/api/unknowns/merge"
+    for attempt in range(5):
+        try:
+            response = requests.post(url, json={"keep": keep_id, "drop": drop_id}, timeout=3.0)
+            if response.status_code in (200, 201):
+                return True
+            print(f"[MERGE LOG ERROR] Node returned {response.status_code}: {response.text[:200]}")
+            return False
+        except Exception as e:
+            if attempt == 4:
+                print(f"[MERGE LOG ERROR] {e}")
+            time.sleep(2 * (attempt + 1))
+    return False
+
+
 def emb_valid(emb):
 
     return emb is not None and isinstance(emb, np.ndarray) and emb.size > 0

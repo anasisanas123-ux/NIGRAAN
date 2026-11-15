@@ -21,6 +21,7 @@ from python_engine.presence_log import PresenceLog
 from python_engine.visitor_watchlist import create_default_watchlist
 from python_engine.recorder import create_default_recorder
 from python_engine.exam_monitor import create_default_exam_monitor
+from python_engine.restricted_monitor import RestrictedAreaMonitor
 
 
 app = Flask(__name__)
@@ -46,6 +47,8 @@ presence_log = PresenceLog(getattr(config, "SIGHTING_INTERVAL_SECONDS", 30))
 visitor_watchlist = create_default_watchlist(config)
 recorder = create_default_recorder(config)
 exam_monitor = create_default_exam_monitor(config)
+# Restricted areas use their own person detector, not recognition results.
+restricted_monitor = RestrictedAreaMonitor(config, zone_store)
 
 
 @app.route("/zones/<cam_id>", methods=["GET", "PUT"])
@@ -214,6 +217,20 @@ def recording_control(cam_id, action):
     return {"success": False, "error": "Unknown action."}, 404
 
 
+@app.route("/restricted/status")
+def restricted_status():
+    return {"success": True, "data": restricted_monitor.status()}
+
+
+@app.route("/restricted/log")
+def restricted_log():
+    date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
+    try:
+        return {"success": True, "data": restricted_monitor.log(date)}
+    except ValueError as error:
+        return {"success": False, "error": str(error)}, 400
+
+
 @app.route("/exam/status")
 def exam_status():
     return {"success": True, "data": exam_monitor.status()}
@@ -250,8 +267,18 @@ def exam_reports():
     return {"success": True, "data": exam_monitor.reports()}
 
 
-@app.route("/exam/reports/<session_id>")
+@app.route("/exam/reports/<session_id>", methods=["GET", "DELETE"])
 def exam_report(session_id):
+    if request.method == "DELETE":
+        denied = _local_only()
+        if denied:
+            return denied
+        try:
+            if not exam_monitor.delete_report(session_id):
+                return {"success": False, "error": "Exam report not found."}, 404
+        except ValueError as error:
+            return {"success": False, "error": str(error)}, 409
+        return {"success": True}
     report = exam_monitor.report(session_id)
     if report is None:
         return {"success": False, "error": "Exam report not found."}, 404
@@ -281,19 +308,15 @@ def update_analysis(cam_id, detections, source_shape, telemetry=None):
     for addon in (
         lambda: presence_log.record(cam_id, detections),
         lambda: visitor_watchlist.check(cam_id, detections),
-        lambda: exam_monitor.observe_identities(cam_id, detections, source_shape),
     ):
         try:
             addon()
         except Exception as error:  # an add-on must never stop recognition
             print(f"[ADD-ON ERROR] {cam_id}: {type(error).__name__}: {error}")
     if getattr(config, "BEHAVIOR_MONITOR_ENABLED", True):
-        behavior_monitor.update(
-            cam_id,
-            detections,
-            source_shape,
-            getattr(config, "BEHAVIOR_RESTRICTED_ZONES", {}).get(cam_id, []),
-        )
+        # Rapid-movement cues only. Restricted zones are handled by
+        # restricted_monitor, which does not depend on recognition.
+        behavior_monitor.update(cam_id, detections, source_shape, ())
     with lock:
         zone_metrics = []
         roi = getattr(config, "DETECTION_ZONE", {}).get(cam_id)
@@ -541,7 +564,7 @@ def behavior_alerts():
     """Return recent, non-identifying review cues and model readiness."""
     alerts = (
         behavior_monitor.snapshot() + violence_classifier.snapshot() + weapon_detector.snapshot()
-        + visitor_watchlist.snapshot() + exam_monitor.snapshot()
+        + visitor_watchlist.snapshot() + exam_monitor.snapshot() + restricted_monitor.snapshot()
     )
     alerts.sort(key=lambda item: item.get("timestamp", ""), reverse=True)
     return {

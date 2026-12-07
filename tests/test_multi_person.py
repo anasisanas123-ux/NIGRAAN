@@ -211,6 +211,23 @@ class PoorFaceHoldTests(unittest.TestCase):
             self.assertFalse(result[0]["is_known"])
 
 
+class NewIdentityQualityTests(unittest.TestCase):
+    def face(self, size=120, level=120, seed=3):
+        rng = np.random.default_rng(seed)
+        return np.clip(rng.normal(level, 40, (size, size, 3)), 0, 255).astype(np.uint8)
+
+    def test_only_a_clear_lit_frontal_face_may_create_a_new_id(self):
+        import config
+        from python_engine.face_quality import good_enough_for_new_identity as ok
+        self.assertTrue(ok(self.face(), 10, config))
+        self.assertFalse(ok(self.face(level=30), 10, config))      # backlit silhouette
+        self.assertFalse(ok(self.face(size=60), 10, config))       # too small to enroll
+        self.assertFalse(ok(self.face(), 60, config))              # turned beyond 45 degrees
+        self.assertFalse(ok(self.face(), None, config))            # angle unknown
+        self.assertFalse(ok(np.full((120, 120, 3), 120, np.uint8), 10, config))  # blurred/flat
+        self.assertFalse(ok(None, 10, config))
+
+
 class SafeSaveTests(unittest.TestCase):
     def test_saved_file_is_complete_and_no_temporary_file_is_left(self):
         from python_engine.runtime_helpers import save_npy_atomic

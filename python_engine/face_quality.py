@@ -52,6 +52,30 @@ def assess_quality(face, image, settings, enrollment=False):
             'soft':soft, 'side':side, 'angle':angle, 'min_margin':margin}
 
 
+def good_enough_for_new_identity(face_crop, angle, settings):
+    """Whether a face may create a NEW unknown ID.
+
+    Matching tolerates dim or turned faces, but a new identity is only made
+    from a face good enough to enroll someone: large, sharp, mostly frontal
+    and reasonably lit. A backlit silhouette (face in shadow in front of a
+    window) passed the matching brightness minimum of 25, yet scored only
+    0.37 against the enrolled person it was, and created false unknown IDs.
+    """
+    if face_crop is None or getattr(face_crop, 'size', 0) == 0:
+        return False
+    height, width = face_crop.shape[:2]
+    if min(height, width) < getattr(settings, 'FACE_ENROLL_MIN_SIZE', 80):
+        return False
+    if angle is None or angle > getattr(settings, 'FACE_MAX_POSE', 45):
+        return False
+    gray = cv2.cvtColor(face_crop, cv2.COLOR_BGR2GRAY) if face_crop.ndim == 3 else face_crop
+    light = float(gray.mean())
+    if not getattr(settings, 'FACE_NEW_ID_MIN_BRIGHTNESS', 50) <= light <= getattr(settings, 'FACE_MAX_BRIGHTNESS', 235):
+        return False
+    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return np.isfinite(sharpness) and sharpness >= getattr(settings, 'FACE_ENROLL_MIN_SHARPNESS', 35)
+
+
 def quality(face, image, settings, enrollment=False):
     return assess_quality(face, image, settings, enrollment)['accepted']
 

@@ -35,6 +35,7 @@ from python_engine.runtime_settings import (
     SAME_CAM_CONTINUITY_MIN_AREA_RATIO,
 )
 from python_engine.preview import CameraPreview
+from python_engine.face_quality import good_enough_for_new_identity
 from python_engine.frame_buffer import RollingRate
 from python_engine.engine_api import (
     update_analysis,
@@ -1049,6 +1050,7 @@ def camera_worker(cam_id, source, result_queue, context):
                         "confidence": fd["confidence"],
                         "body_confidence": bd.get("confidence", 0.0),
                         "face_crop": fd.get("face_crop"),
+                        "face_angle": fd.get("face_angle"),
                         "face_embedding": fd.get("embedding"),
                         "body_crop": bd.get("body_crop"),
                         "tracker_id": tid,
@@ -1745,6 +1747,9 @@ def camera_worker(cam_id, source, result_queue, context):
                         and face_embedding is not None
                         and unknown_face_best is not None
                         and emb_valid(body_emb)
+                        and good_enough_for_new_identity(
+                            det.get("face_crop"), det.get("face_angle"), config
+                        )
                     ):
                         novel = update_novel_face(
                             novel_face_counts,

@@ -112,6 +112,10 @@ FACE_SOFT_SHARPNESS = 35.0
 FACE_SOFT_MATCH_THRESHOLD = 0.70
 FACE_MIN_BRIGHTNESS = 25
 FACE_MAX_BRIGHTNESS = 235
+# A NEW unknown ID is only created from a face this bright (and enrollment
+# size/sharpness, within FACE_MAX_POSE). A backlit silhouette of the enrolled
+# user created three false unknown IDs on 2026-12-07.
+FACE_NEW_ID_MIN_BRIGHTNESS = 50
 # Head angle (degrees, larger of yaw/pitch). Enrollment photos stay within
 # FACE_MAX_POSE. Live matching also accepts side views up to
 # FACE_MAX_MATCH_POSE, but those need a stronger score and a wider lead over

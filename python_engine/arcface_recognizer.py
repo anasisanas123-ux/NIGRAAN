@@ -527,6 +527,7 @@ class ArcFaceRecognizer:
                     'confidence': best_score,
                     'embedding':  emb.astype(np.float32).copy(),
                     'face_crop':  frame_bgr[y1:y2, x1:x2],
+                    'face_angle': assessment.get('angle'),
                     'body_crop':  None,
                     'tracker_id': None,
                     'global_id':  None,

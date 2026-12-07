@@ -95,6 +95,14 @@ CAMERA_SOURCES = {
 # but his unenrolled brother scored 0.42-0.59 (2 of 20 frames >= 0.55, none
 # >= 0.60). A wrong name is worse than "Unknown".
 RECOGNITION_THRESHOLD = 0.60
+# A face too poor to identify (detector confidence < FACE_QUALITY_CONFIDENCE,
+# head tilted, dim) that still scores this much against an enrolled person
+# holds its track: never named, but also not logged as a new unknown from the
+# body alone. Measured 2026-12-07: the enrolled user close to the webcam with
+# head down in dim light scored 0.51-0.55 at detector confidence 0.57-0.61.
+FACE_POSSIBLE_ENROLLED_SCORE = 0.45
+FACE_POSSIBLE_MIN_CONFIDENCE = 0.40
+FACE_POSSIBLE_MIN_SIZE = 40
 FACE_MATCH_MIN_SIZE = 60
 FACE_ENROLL_MIN_SIZE = 80
 FACE_QUALITY_CONFIDENCE = 0.65
@@ -231,6 +239,11 @@ MAX_IOU_DIST = 0.7
 # ============================================================
 
 FRAME_SKIP = 1
+# Most AI frames per second per camera (0 = no cap). Measured 2026-12-07 on a
+# 4-core i3-12100 + RTX 3050 with two cameras and the violence and weapon
+# models: uncapped (~20 fps each) the engine used 4.25 CPU threads and 94% of
+# the GPU with nobody in view. Faces are checked every 0.2 s regardless.
+AI_MAX_FPS = 12
 CAPTURE_FPS = 25
 USB_CAMERA_MJPEG = True
 PREVIEW_FPS = 20

@@ -190,6 +190,7 @@ def camera_worker(cam_id, source, result_queue, context):
     last_sequence = 0
     dropped_frames = 0
     exam_paused = False
+    last_ai_started = 0.0
 
     # Current physical camera session.
     camera_generation = packet.generation
@@ -730,6 +731,15 @@ def camera_worker(cam_id, source, result_queue, context):
         # ====================================================
         if frame_count % max(1, config.FRAME_SKIP) != 0:
             continue
+        # Cap the AI rate. Faces are checked at most every
+        # FACE_INFERENCE_INTERVAL anyway; running person detection and body
+        # matching on every frame of two cameras used all four CPU cores even
+        # with nobody in view, leaving too little for when people arrive.
+        # The preview keeps its own frame rate.
+        ai_max_fps = float(getattr(config, "AI_MAX_FPS", 0) or 0)
+        if ai_max_fps > 0 and time.monotonic() - last_ai_started < 1.0 / ai_max_fps:
+            continue
+        last_ai_started = time.monotonic()
         frame_bgr = frame
         stage_started = time.perf_counter()
         body_dets = body_detector.detect(frame_bgr, cam_id=cam_id, color_order="bgr")

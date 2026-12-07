@@ -167,6 +167,50 @@ class CropScanTests(unittest.TestCase):
         self.assertEqual(rec.app.det_model.detect.call_args.kwargs["input_size"], (640, 640))
 
 
+class PoorFaceHoldTests(unittest.TestCase):
+    """A rejected (poor) face that resembles an enrolled person holds the
+    track instead of letting the body create a false unknown."""
+
+    def recognizer(self, det_score, embedding):
+        import config
+        from python_engine.face_quality import FaceEvidence
+        rec = ArcFaceRecognizer.__new__(ArcFaceRecognizer)
+        rec.inference_lock = threading.RLock()
+        rec.gallery_lock = threading.RLock()
+        rec.evidence = FaceEvidence()
+        rec.crop_times, rec.crop_offsets = {}, {}
+        rec.gallery_version = 0
+        rec.known_embeddings = {"1": [np.array([1., 0., 0., 0.])]}
+        rec.known_names, rec.known_roles, rec.valid_until = {"1": "Umair"}, {"1": "student"}, {}
+        rec.emb_ids, rec.emb_matrix = ["1"], np.array([[1., 0., 0., 0.]])
+        face = SimpleNamespace(det_score=det_score, bbox=np.array([20., 20., 140., 140.]),
+                               pose=np.array([-30., 18., 0.]), embedding=np.asarray(embedding))
+        rec.app = SimpleNamespace(get=Mock(return_value=[face]))
+        return rec
+
+    def image(self):
+        return np.random.default_rng(7).integers(60, 200, (200, 200, 3), dtype=np.uint8)
+
+    def test_poor_face_like_an_enrolled_person_is_held_not_named(self):
+        rec = self.recognizer(0.58, [0.53, np.sqrt(1 - 0.53 ** 2), 0., 0.])  # measured case
+        result = rec.detect_and_recognize(self.image(), cam_id="cam_a")
+        self.assertEqual(len(result), 1)
+        self.assertTrue(result[0]["identity_pending"])
+        self.assertFalse(result[0]["is_known"])
+        self.assertIsNone(result[0]["student_id"])
+        self.assertIsNone(result[0]["embedding"])          # never used for unknown galleries
+
+    def test_poor_face_of_someone_else_is_ignored_as_before(self):
+        rec = self.recognizer(0.58, [0.20, np.sqrt(1 - 0.20 ** 2), 0., 0.])
+        self.assertEqual(rec.detect_and_recognize(self.image(), cam_id="cam_a"), [])
+
+    def test_held_frames_never_count_toward_naming(self):
+        rec = self.recognizer(0.58, [0.70, np.sqrt(1 - 0.70 ** 2), 0., 0.])
+        for _ in range(5):
+            result = rec.detect_and_recognize(self.image(), cam_id="cam_a")
+            self.assertFalse(result[0]["is_known"])
+
+
 class SafeSaveTests(unittest.TestCase):
     def test_saved_file_is_complete_and_no_temporary_file_is_left(self):
         from python_engine.runtime_helpers import save_npy_atomic

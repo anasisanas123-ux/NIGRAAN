@@ -466,12 +466,16 @@ class ArcFaceRecognizer:
 
     def detect_and_recognize(self, frame_bgr, cam_id=None, regions=None):
         results = []
+        possible = []
         try:
             with self.inference_lock:
                 faces = self._detect_faces(frame_bgr, cam_id, regions)
             for face in faces:
                 assessment = assess_quality(face, frame_bgr, config)
                 if not self._quality_check(face) or not assessment['accepted']:
+                    held = self._possible_enrolled(face, frame_bgr, cam_id)
+                    if held is not None:
+                        possible.append(held)
                     continue
 
                 bbox = face.bbox.astype(int).tolist()
@@ -536,6 +540,43 @@ class ArcFaceRecognizer:
                     result['identity_pending'] = result['is_known'] and not confirmed
                     if not confirmed:
                         result.update(is_known=False, student_id=None, name='Unknown', role='unknown')
+            # Added after confirmation: a poor frame neither counts toward
+            # naming someone nor resets a confirmation in progress.
+            results.extend(possible)
         except Exception as e:
             print(f"ArcFace error: {e}")
         return results
+
+    def _possible_enrolled(self, face, frame_bgr, cam_id):
+        """A face too poor to identify (close, tilted, dim) that still looks
+        like an enrolled person.
+
+        It is never named. It is returned as "being confirmed" so the track is
+        held: not logged or given a new unknown ID from the body alone while
+        the person is probably enrolled. Returns None for anything else.
+        """
+        box = np.asarray(face.bbox, dtype=float)
+        if box.shape != (4,) or not np.isfinite(box).all():
+            return None
+        x1, y1 = max(0, int(box[0])), max(0, int(box[1]))
+        x2, y2 = min(frame_bgr.shape[1], int(box[2])), min(frame_bgr.shape[0], int(box[3]))
+        if (min(x2 - x1, y2 - y1) < getattr(config, 'FACE_POSSIBLE_MIN_SIZE', 40)
+                or float(face.det_score) < getattr(config, 'FACE_POSSIBLE_MIN_CONFIDENCE', 0.40)):
+            return None
+        if cam_id and not self._in_zone((x1 + x2) // 2, (y1 + y2) // 2, frame_bgr, cam_id):
+            return None
+        emb = getattr(face, 'embedding', None)
+        if emb is None:
+            return None
+        norm = np.linalg.norm(emb)
+        if not np.isfinite(emb).all() or not np.isfinite(norm) or norm <= 0:
+            return None
+        best_id, best_score = self._match(emb / norm)
+        if best_id is None or best_score < getattr(config, 'FACE_POSSIBLE_ENROLLED_SCORE', 0.45):
+            return None
+        return {
+            'bbox': [x1, y1, x2, y2], 'is_known': False, 'student_id': None,
+            'name': 'Unknown', 'role': 'unknown', 'confidence': float(best_score),
+            'embedding': None, 'face_crop': None, 'body_crop': None, 'tracker_id': None,
+            'global_id': None, 'cameras': [], 'identity_pending': True, 'possible_enrolled': True,
+        }

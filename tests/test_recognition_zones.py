@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import config
-from python_engine.face_quality import quality, FaceEvidence
+from python_engine.face_quality import assess_quality, quality, FaceEvidence
 from python_engine.zone_store import ZoneStore
 from python_engine.arcface_recognizer import ArcFaceRecognizer
 
@@ -23,8 +23,16 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(quality(self.face,np.zeros_like(self.image),config))
         self.face.bbox = np.array([0,0,40,40])
         self.assertFalse(quality(self.face,self.image,config))
-        self.face.bbox = np.array([10,10,110,110]); self.face.pose[1] = 70
+        # A near-profile turn beyond FACE_MAX_MATCH_POSE is never matched.
+        self.face.bbox = np.array([10,10,110,110]); self.face.pose[1] = 85
         self.assertFalse(quality(self.face,self.image,config))
+        # A 70-degree side view may be matched live, but only with the stronger
+        # side-view score, and it is never accepted as an enrollment photo.
+        self.face.pose[1] = 70
+        side = assess_quality(self.face,self.image,config)
+        self.assertTrue(side['side'])
+        self.assertEqual(side['match_threshold'], config.FACE_SIDE_MATCH_THRESHOLD)
+        self.assertFalse(quality(self.face,self.image,config,enrollment=True))
 
     def test_temporal_evidence_isolated_reset_and_one_to_one(self):
         evidence = FaceEvidence(); box = [0,0,100,100]

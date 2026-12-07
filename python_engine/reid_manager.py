@@ -7,6 +7,7 @@ import threading
 import numpy as np
 
 import config
+from python_engine.runtime_helpers import save_npy_atomic
 
 
 class ReIDManager:
@@ -309,7 +310,7 @@ class ReIDManager:
         embeddings = identity.get("embeddings", [])
         if not embeddings:
             return
-        np.save(self._embedding_file(global_id), np.stack(embeddings).astype(np.float32))
+        save_npy_atomic(self._embedding_file(global_id), np.stack(embeddings).astype(np.float32))
 
     def _save_metadata(self):
         metadata = {}
@@ -775,6 +776,42 @@ class ReIDManager:
     # BIND LOCAL TRACK TO GLOBAL ID FROM FACE EVIDENCE
     # =========================================================
 
+    def release_track(self, track_key):
+        """Forget which UNK a track was bound to (for example after the
+        tracker moved the box onto a different person), so it is resolved
+        again from fresh evidence. The identity itself is kept."""
+        with self.lock:
+            state = self.track_states.get(track_key)
+            if state is None:
+                return False
+            state["global_id"] = None
+            self._reset_candidate(state)
+            self._reset_handoff(state)
+            state["samples"] = []
+            state["new_count"] = 0
+            return True
+
+    def create_from_face(self, track_key, camera_id, body_embedding, bbox=None, frame=None):
+        """Create a new UNK for a track whose clear face matches nobody known.
+
+        Body appearance cannot separate people in similar clothes (for example
+        siblings in the same dress), so the body path can stay "ambiguous"
+        between old IDs indefinitely. A face that matches no enrolled person
+        and no existing unknown face is stronger evidence of a new person.
+        Returns the track's ID, or None if the body embedding is unusable.
+        """
+        body_embedding = self._normalize(body_embedding)
+        if body_embedding is None:
+            return None
+        with self.lock:
+            state = self.track_states.get(track_key)
+            if state and state.get("global_id"):
+                return self.resolve(state["global_id"])
+            global_id = self._create_identity(body_embedding, camera_id, frame=frame)
+            print(f"[REID FACE NEW] {track_key} -> {global_id}")
+        self.bind_track_identity(track_key, global_id, camera_id, body_embedding, bbox)
+        return global_id
+
     def bind_track_identity(self, track_key, global_id, camera_id, body_embedding=None, bbox=None):
         """
         Bind a local BoT-SORT track to an existing unknown
@@ -842,6 +879,31 @@ class ReIDManager:
             identity["last_camera"] = camera_id
             identity.setdefault("cameras", set()).add(camera_id)
             print(f"[REID FACE BIND] " f"{track_key} " f"-> {global_id} " f"camera={camera_id}")
+            return True
+
+    def retire_identity(self, global_id, backup_dir):
+        """Remove an UNK that turned out to be an enrolled person.
+
+        Its body samples are moved to backup_dir (nothing is deleted), and any
+        track still bound to it is released, so the enrolled person is never
+        logged under the old unknown ID again. Returns True if it existed.
+        """
+        with self.lock:
+            global_id = self.resolve(global_id)
+            if self.unknown_gallery.pop(global_id, None) is None:
+                return False
+            for state in self.track_states.values():
+                for field in ("global_id", "candidate_id", "handoff_id"):
+                    if state.get(field) == global_id:
+                        state[field] = None
+            path = self._embedding_file(global_id)
+            try:
+                if os.path.exists(path):
+                    os.makedirs(backup_dir, exist_ok=True)
+                    os.replace(path, os.path.join(backup_dir, os.path.basename(path)))
+                self._save_metadata()
+            except Exception as error:
+                print(f"[REID RETIRE SAVE ERROR] {global_id}: {error}")
             return True
 
     # =========================================================

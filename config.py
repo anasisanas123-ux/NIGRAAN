@@ -90,7 +90,11 @@ CAMERA_SOURCES = {
 # FACE RECOGNITION SETTINGS
 # ============================================================
 
-RECOGNITION_THRESHOLD = 0.55
+# Score needed to name an enrolled person. Raised from 0.55 on 2026-12-07:
+# live frames of an enrolled child scored 0.81-0.96 against his enrolment,
+# but his unenrolled brother scored 0.42-0.59 (2 of 20 frames >= 0.55, none
+# >= 0.60). A wrong name is worse than "Unknown".
+RECOGNITION_THRESHOLD = 0.60
 FACE_MATCH_MIN_SIZE = 60
 FACE_ENROLL_MIN_SIZE = 80
 FACE_QUALITY_CONFIDENCE = 0.65
@@ -100,7 +104,17 @@ FACE_SOFT_SHARPNESS = 35.0
 FACE_SOFT_MATCH_THRESHOLD = 0.70
 FACE_MIN_BRIGHTNESS = 25
 FACE_MAX_BRIGHTNESS = 235
+# Head angle (degrees, larger of yaw/pitch). Enrollment photos stay within
+# FACE_MAX_POSE. Live matching also accepts side views up to
+# FACE_MAX_MATCH_POSE, but those need a stronger score and a wider lead over
+# the second-best enrolled person, because side views carry less detail.
+# Measured 2026-12-04 on one enrolled person: 0.82-0.92 at 0-40 degrees,
+# 0.67-0.78 at 50-80 degrees.
 FACE_MAX_POSE = 45
+FACE_MAX_MATCH_POSE = 75
+FACE_SIDE_MATCH_THRESHOLD = 0.65
+FACE_MIN_MARGIN = 0.05
+FACE_SIDE_MIN_MARGIN = 0.08
 FACE_CONFIRM_OBSERVATIONS = 3
 FACE_CROP_MAX_REGIONS = 4
 FACE_CROP_INTERVAL = 0.8
@@ -192,7 +206,13 @@ WEAPON_MODEL_COOLDOWN = 20.0
 # EVENT SETTINGS
 # ============================================================
 
-EVENT_REENTRY_GAP = 10.0
+# A person not seen on a camera for this many seconds is logged as having
+# left; seeing them again after that is a new arrival. Long enough that
+# turning away or a short occlusion does not produce exit/entry pairs.
+EVENT_REENTRY_GAP = 30.0
+# An arrival on one camera within this many seconds of being seen on another
+# camera is logged as a camera change from that camera.
+EVENT_TRANSITION_WINDOW = 120.0
 
 
 # ============================================================
@@ -216,7 +236,9 @@ USB_CAMERA_MJPEG = True
 PREVIEW_FPS = 20
 PREVIEW_SIZE = (640, 480)
 PREVIEW_JPEG_QUALITY = 70
-OVERLAY_MAX_AGE = 1.0
+# Boxes older than this are hidden. With several people in view the AI takes
+# 0.4-0.9 s per frame, so 1.0 made boxes blink off between results.
+OVERLAY_MAX_AGE = 1.5
 SHOW_DESKTOP_WINDOWS = os.getenv('SHOW_DESKTOP_WINDOWS', '1').lower() not in ('0', 'false', 'no')
 
 FRAME_WIDTH = 1920

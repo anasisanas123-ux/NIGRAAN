@@ -25,9 +25,13 @@ class ArcFaceRecognizer:
         from insightface.app import FaceAnalysis
         # TensorRT is not listed: when its libraries are missing, ONNX Runtime
         # drops every GPU provider and silently runs these models on the CPU.
+        # Only the models the pipeline uses: detection, identity, and the 3D
+        # landmarks that give the head angle. 2D landmarks and gender/age are
+        # never read, and ran for every face on every frame.
         self.app = FaceAnalysis(
             name='antelopev2',
-            providers=['CUDAExecutionProvider', 'CPUExecutionProvider']
+            providers=['CUDAExecutionProvider', 'CPUExecutionProvider'],
+            allowed_modules=['detection', 'recognition', 'landmark_3d_68'],
         )
         self.app.prepare(ctx_id=0, det_size=(1280, 1280))
         self.inference_lock = threading.RLock()
@@ -142,8 +146,13 @@ class ArcFaceRecognizer:
                 if os.path.exists(temp):
                     os.unlink(temp)
 
-    def add_identity_from_images(self, identity_id, name, images, role='student', valid_until=None):
-        """Extract and persist face embeddings, then publish them to live recognition."""
+    def add_identity_from_images(self, identity_id, name, images, role='student', valid_until=None,
+                                 report=None):
+        """Extract and persist face embeddings, then publish them to live recognition.
+
+        When report is a list, one entry per image is appended: None for a
+        used photo, otherwise the reason it was rejected.
+        """
         identity_id = str(identity_id).strip()
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', identity_id):
             raise ValueError('Identity ID must contain only letters, digits, hyphens, or underscores.')
@@ -153,20 +162,33 @@ class ArcFaceRecognizer:
             raise ValueError('Provide between 1 and 256 enrollment photos.')
 
         embeddings = []
+        reasons = []
         for image in images:
             if image is None or image.size == 0:
+                reasons.append('unreadable')
                 continue
             with self.inference_lock:
                 faces = self.app.get(image)
             if len(faces) != 1:
+                reasons.append('no_face' if not faces else 'more_than_one_face')
                 continue
             face = max(faces, key=lambda item: float(item.det_score))
-            if not self._quality_check(face) or not quality(face, image, config, enrollment=True):
+            if not self._quality_check(face):
+                reasons.append('size_or_detector_confidence')
+                continue
+            assessment = assess_quality(face, image, config, enrollment=True)
+            if not assessment['accepted']:
+                reasons.append(assessment['reason'])
                 continue
             emb = np.asarray(face.embedding, dtype=np.float32)
             norm = float(np.linalg.norm(emb))
             if norm > 0 and np.isfinite(norm):
                 embeddings.append(emb / norm)
+                reasons.append(None)
+            else:
+                reasons.append('invalid_embedding')
+        if report is not None:
+            report.extend(reasons)
         if not embeddings:
             raise ValueError('No usable enrollment photos. Use one face per photo, sharp and well lit, at least 80 pixels wide, with a front or slight side view.')
 
@@ -230,6 +252,42 @@ class ArcFaceRecognizer:
                 ) > datetime.now(timezone.utc)
             except (TypeError, ValueError):
                 return False
+
+    PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp')
+
+    def _load_folder_photos(self, folder_path):
+        """Readable photos in a folder, oldest first, at most 256 (the newest)."""
+        names = [name for name in os.listdir(folder_path) if name.lower().endswith(self.PHOTO_EXTENSIONS)]
+        names.sort(key=lambda name: (os.path.getmtime(os.path.join(folder_path, name)), name))
+        photos = []
+        for name in names[-256:]:
+            image = cv2.imread(os.path.join(folder_path, name))
+            if image is not None:
+                photos.append((name, image))
+        return photos
+
+    def enroll_from_folder(self, identity_id, name, folder, role='student', valid_until=None):
+        """Rebuild one identity from every saved photo in its folder.
+
+        Adding photos to an existing person keeps the earlier ones, unlike
+        add_identity_from_images with only the new photos.
+        """
+        folder = str(folder or '')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', folder):
+            raise ValueError('Photo folder name is invalid.')
+        root = os.path.realpath(config.RAW_IMAGES_DIR)
+        folder_path = os.path.realpath(os.path.join(root, folder))
+        if os.path.dirname(folder_path) != root or not os.path.isdir(folder_path):
+            raise ValueError('Photo folder was not found.')
+        photos = self._load_folder_photos(folder_path)
+        if not photos:
+            raise ValueError('No saved enrollment photos were found for this person.')
+        report = []
+        result = self.add_identity_from_images(identity_id, name, [image for _, image in photos],
+                                               role=role, valid_until=valid_until, report=report)
+        result['photos'] = len(photos)
+        result['rejected'] = {filename: reason for (filename, _), reason in zip(photos, report) if reason}
+        return result
 
     def rebuild_from_saved_photos(self):
         """Recompute student embeddings from data/raw_images without a separate CLI."""
@@ -297,7 +355,7 @@ class ArcFaceRecognizer:
             best_idx = int(np.argmax(scores))
             return self.emb_ids[best_idx], float(scores[best_idx])
 
-    def _open_set_check(self, emb, best_id, best_score):
+    def _open_set_check(self, emb, best_id, best_score, min_margin=None):
         if self.emb_matrix is None:
             return False
 
@@ -328,7 +386,8 @@ class ArcFaceRecognizer:
 
         if len(ranked) >= 2:
             margin = ranked[0][1] - ranked[1][1]
-            if margin < 0.05:
+            required = getattr(config, 'FACE_MIN_MARGIN', 0.05) if min_margin is None else min_margin
+            if margin < required:
                 return False
         return True
 
@@ -354,7 +413,11 @@ class ArcFaceRecognizer:
             y1, y2 = max(0,y1-pad), min(height,y2)
             if x2-x1 < 30 or y2-y1 < 30 or (x2-x1)*(y2-y1) > width*height*.6:
                 continue
-            for face in self.app.get(frame[y1:y2,x1:x2]):
+            crop = frame[y1:y2,x1:x2]
+            if self._can_detect_only():
+                faces.extend(self._new_faces_in_crop(crop, x1, y1, faces))
+                continue
+            for face in self.app.get(crop):
                 face.bbox = face.bbox + np.array([x1,y1,x1,y1])
                 duplicate = next((i for i, existing in enumerate(faces) if self._box_iou(face.bbox, existing.bbox) > .4), None)
                 if duplicate is not None:
@@ -363,6 +426,37 @@ class ArcFaceRecognizer:
                     continue
                 faces.append(face)
         return faces
+
+    CROP_DETECT_SIZE = (640, 640)
+
+    def _can_detect_only(self):
+        models = getattr(self.app, 'models', None)
+        return isinstance(models, dict) and hasattr(getattr(self.app, 'det_model', None), 'detect')
+
+    def _new_faces_in_crop(self, crop, x1, y1, existing):
+        """Find faces in a person crop, analysing only those not already found.
+
+        A person crop needs a much smaller detector input than the full frame,
+        and a face the full-frame pass already identified is skipped instead of
+        being identified a second time. Same models, so same results per face.
+        """
+        from insightface.app.common import Face
+        boxes, keypoints = self.app.det_model.detect(
+            crop, input_size=self.CROP_DETECT_SIZE, max_num=0, metric='default')
+        offset = np.array([x1, y1, x1, y1])
+        found = []
+        for index in range(boxes.shape[0]):
+            frame_box = boxes[index, 0:4] + offset
+            if any(self._box_iou(frame_box, face.bbox) > .4 for face in list(existing) + found):
+                continue
+            face = Face(bbox=boxes[index, 0:4], det_score=boxes[index, 4],
+                        kps=None if keypoints is None else keypoints[index])
+            for task, model in self.app.models.items():
+                if task != 'detection':
+                    model.get(crop, face)
+            face.bbox = frame_box
+            found.append(face)
+        return found
 
     @staticmethod
     def _box_iou(a, b):
@@ -399,10 +493,12 @@ class ArcFaceRecognizer:
 
                 best_id, best_score = self._match(emb)
                 is_known = (best_score >= assessment['match_threshold']
-                            and self._open_set_check(emb, best_id, best_score))
-                # Soft frames can confirm a strong existing identity, but must
-                # not contaminate anonymous face galleries with weak embeddings.
-                if assessment['soft'] and not is_known:
+                            and self._open_set_check(emb, best_id, best_score,
+                                                     assessment.get('min_margin')))
+                # Soft or side-view frames can confirm a strong existing identity,
+                # but must not contaminate anonymous face galleries with weak
+                # embeddings.
+                if (assessment['soft'] or assessment.get('side')) and not is_known:
                     continue
                 with self.gallery_lock:
                     role = self.known_roles.get(best_id, 'student') if is_known else 'unknown'

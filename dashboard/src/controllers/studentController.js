@@ -65,16 +65,47 @@ exports.enrollStudent = async (req, res) => {
       await fs.promises.writeFile(photoPath, bytes);
       saved.push(photoPath);
     }
-    const result = await pythonEngine.enrollIdentity({
-      identity_id: studentId,
-      name: student.name,
-      role: 'student',
-      images,
-    });
-    student.photo_path = saved[0] || student.photo_path;
+    // Enroll from every photo in the folder, so photos added later (for
+    // example extra head angles) join the earlier ones instead of replacing them.
+    let result;
+    try {
+      result = await pythonEngine.enrollFromFolder({
+        identity_id: studentId,
+        name: student.name,
+        role: 'student',
+        folder: folderName,
+      });
+    } catch (err) {
+      await Promise.all(saved.map(file => fs.promises.unlink(file).catch(() => {})));
+      throw err;
+    }
+    const rejected = result.data?.rejected || {};
+    const rejectedNew = saved.filter(file => rejected[path.basename(file)]);
+    // Unusable new photos are removed so they are not re-checked on every rebuild.
+    await Promise.all(rejectedNew.map(file => fs.promises.unlink(file).catch(() => {})));
+    const kept = saved.filter(file => !rejected[path.basename(file)]);
+    const reasonText = {
+      pose: 'head turned too far', severe_blur: 'blurry', lighting: 'too dark or too bright',
+      size_or_detector_confidence: 'face too small or unclear', no_face: 'no face found',
+      more_than_one_face: 'more than one face', unreadable: 'unreadable',
+    };
+    const reasons = {};
+    for (const file of rejectedNew) {
+      const label = reasonText[rejected[path.basename(file)]] || rejected[path.basename(file)];
+      reasons[label] = (reasons[label] || 0) + 1;
+    }
+    const reasonSummary = Object.entries(reasons).map(([label, count]) => `${count} ${label}`).join(', ');
+    student.photo_path = kept[0] || student.photo_path;
     student.embedding_path = path.join('data', 'embeddings', `${studentId}.npy`);
     await student.save();
-    res.json({ success: true, data: { ...result.data, photos_saved: saved.length }, message: 'Face enrollment is live in the camera recognition gallery.' });
+    const usableNew = kept.length;
+    res.json({
+      success: true,
+      data: { ...result.data, photos_saved: saved.length, new_photos_used: usableNew, new_photos_rejected: reasons },
+      message: `${usableNew} of ${saved.length} new photos used` +
+        (reasonSummary ? ` (skipped: ${reasonSummary})` : '') +
+        `. ${student.name} now has ${result.data?.embeddings ?? '?'} face samples in live recognition.`,
+    });
   } catch (err) {
     res.status(err.statusCode === 400 ? 400 : 503).json({ success: false, error: err.message || 'Could not enroll student face photos.' });
   }

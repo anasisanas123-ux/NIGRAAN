@@ -1,0 +1,225 @@
+"""Several people in view: unknown-face galleries stay one person each, and
+person crops do not re-identify faces already found. Offline: no models."""
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from python_engine.anonymous_face_reid import AnonymousFaceReID
+from python_engine.arcface_recognizer import ArcFaceRecognizer
+from python_engine.identity_cache import face_contradicts_identity, update_novel_face
+
+
+def unit(vector):
+    vector = np.asarray(vector, dtype=np.float32)
+    return vector / np.linalg.norm(vector)
+
+
+def face_at(similarity, base, other):
+    """A unit vector with the given cosine similarity to `base`."""
+    return unit(similarity * base + np.sqrt(1 - similarity ** 2) * other)
+
+
+class UnknownGalleryTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.faces = AnonymousFaceReID(gallery_dir=self.folder.name)
+        rng = np.random.default_rng(1)
+        self.child = unit(rng.normal(size=512))
+        self.other = unit(rng.normal(size=512) - self.child * float(np.dot(rng.normal(size=512), self.child)))
+        self.other = unit(self.other - np.dot(self.other, self.child) * self.child)
+        self.faces.add("UNK-014", self.child)
+
+    def test_a_sibling_face_is_not_added_to_another_childs_samples(self):
+        sibling = face_at(0.50, self.child, self.other)   # measured sibling similarity
+        self.assertFalse(self.faces.add("UNK-014", sibling))
+        self.assertEqual(len(self.faces.gallery["UNK-014"]), 1)
+
+    def test_the_same_childs_new_view_is_still_added(self):
+        same_child = face_at(0.80, self.child, self.other)
+        self.assertTrue(self.faces.add("UNK-014", same_child))
+        self.assertEqual(len(self.faces.gallery["UNK-014"]), 2)
+
+    def test_a_sibling_does_not_match_the_other_childs_unknown_id(self):
+        sibling = face_at(0.57, self.child, self.other)   # worst case seen live
+        self.assertIsNone(self.faces.match(sibling)[0])
+        self.assertEqual(self.faces.match(face_at(0.80, self.child, self.other))[0], "UNK-014")
+
+
+class NovelFaceTests(unittest.TestCase):
+    def check(self, counts, enrolled, unknown, now):
+        return update_novel_face(counts, "cam_a_7", enrolled, unknown, now,
+                                 max_score=0.40, required=3, window=3.0)
+
+    def test_three_clear_unmatched_face_checks_make_a_new_person(self):
+        counts = {}
+        self.assertFalse(self.check(counts, 0.20, 0.17, 10.0))
+        self.assertFalse(self.check(counts, 0.22, 0.25, 10.4))
+        self.assertTrue(self.check(counts, 0.18, 0.28, 10.8))
+        self.assertEqual(counts, {})
+
+    def test_a_matching_check_or_a_long_gap_starts_again(self):
+        counts = {}
+        self.check(counts, 0.2, 0.2, 0.0)
+        self.check(counts, 0.2, 0.2, 0.5)
+        self.assertFalse(self.check(counts, 0.2, 0.55, 1.0))   # resembles an existing unknown
+        self.check(counts, 0.2, 0.2, 1.5)
+        self.check(counts, 0.2, 0.2, 2.0)
+        self.assertFalse(self.check(counts, 0.2, 0.2, 6.0))   # gap too long: count restarts at 1
+
+    def test_an_enrolled_person_never_becomes_a_new_unknown_this_way(self):
+        counts = {}
+        for t in range(10):
+            self.assertFalse(self.check(counts, 0.45, 0.10, t * 0.3))
+
+
+class SwappedBoxTests(unittest.TestCase):
+    def test_two_non_matching_faces_in_a_row_release_the_id(self):
+        counts = {}
+        self.assertFalse(face_contradicts_identity(counts, "cam_a_5", 0.30, 0.50, 2))
+        self.assertTrue(face_contradicts_identity(counts, "cam_a_5", 0.25, 0.50, 2))
+
+    def test_a_matching_face_or_an_id_without_faces_keeps_it(self):
+        counts = {}
+        face_contradicts_identity(counts, "cam_a_5", 0.30, 0.50, 2)
+        self.assertFalse(face_contradicts_identity(counts, "cam_a_5", 0.82, 0.50, 2))  # the same child
+        self.assertFalse(face_contradicts_identity(counts, "cam_a_5", 0.30, 0.50, 2))  # count restarted
+        self.assertFalse(face_contradicts_identity({}, "cam_a_6", None, 0.50, 2))
+
+    def test_face_similarity_is_measured_against_that_ids_own_faces(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        faces = AnonymousFaceReID(gallery_dir=folder.name)
+        rng = np.random.default_rng(5)
+        boy, girl = unit(rng.normal(size=512)), unit(rng.normal(size=512))
+        faces.add("UNK-016", boy)
+        self.assertAlmostEqual(faces.similarity("UNK-016", boy), 1.0, places=5)
+        self.assertLess(faces.similarity("UNK-016", girl), 0.2)
+        self.assertIsNone(faces.similarity("UNK-099", boy))
+
+    def test_released_track_is_resolved_again_instead_of_keeping_the_old_id(self):
+        import config
+        from python_engine.reid_manager import ReIDManager
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        saved = config.DATA_DIR
+        config.DATA_DIR = folder.name
+        self.addCleanup(setattr, config, "DATA_DIR", saved)
+        reid = ReIDManager()
+        rng = np.random.default_rng(6)
+        boy_id = reid.create_from_face("cam_a_5", "cam_a", unit(rng.normal(size=512)))
+        self.assertTrue(reid.release_track("cam_a_5"))
+        girl_id = reid.create_from_face("cam_a_5", "cam_a", unit(rng.normal(size=512)))
+        self.assertNotEqual(girl_id, boy_id)
+        self.assertIn(boy_id, reid.unknown_gallery)  # the boy's ID itself is kept
+        self.assertFalse(reid.release_track("cam_a_404"))
+
+
+class FaceCreatedIdentityTests(unittest.TestCase):
+    def test_new_identity_is_created_once_and_bound_to_the_track(self):
+        import config
+        from python_engine.reid_manager import ReIDManager
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        saved = config.DATA_DIR
+        config.DATA_DIR = folder.name
+        self.addCleanup(setattr, config, "DATA_DIR", saved)
+        reid = ReIDManager()
+        body = unit(np.random.default_rng(3).normal(size=512))
+        first = reid.create_from_face("cam_a_7", "cam_a", body, bbox=[10, 10, 110, 300])
+        self.assertTrue(first.startswith("UNK-"))
+        self.assertIn(first, reid.unknown_gallery)
+        self.assertEqual(reid.track_states["cam_a_7"]["global_id"], first)
+        self.assertEqual(reid.create_from_face("cam_a_7", "cam_a", body), first)
+        self.assertEqual(len(reid.unknown_gallery), 1)
+        self.assertIsNone(reid.create_from_face("cam_a_8", "cam_a", None))
+
+
+class CropScanTests(unittest.TestCase):
+    def recognizer(self, crop_boxes):
+        rec = ArcFaceRecognizer.__new__(ArcFaceRecognizer)
+        rec.inference_lock = threading.RLock()
+        rec.crop_times, rec.crop_offsets = {}, {}
+        identity = Mock()
+        rec.app = SimpleNamespace(
+            get=Mock(return_value=[SimpleNamespace(bbox=np.array([100., 100., 160., 160.]), det_score=0.9)]),
+            det_model=SimpleNamespace(detect=Mock(return_value=(np.array(crop_boxes, dtype=float), None))),
+            models={"detection": Mock(), "recognition": identity},
+        )
+        return rec, identity
+
+    def test_faces_already_found_are_not_identified_again(self):
+        # Region (100,90)-(400,500) is padded by 15% of its width (45 px), so the
+        # crop starts at (55, 45). First box is the face the full-frame pass
+        # already found at (100,100)-(160,160); second is a new small face.
+        rec, identity = self.recognizer([[45, 55, 105, 115, 0.9], [200, 40, 230, 70, 0.8]])
+        faces = rec._detect_faces(np.zeros((600, 800, 3), np.uint8), "cam_a", [[100, 90, 400, 500]])
+        self.assertEqual(len(faces), 2)
+        self.assertEqual(identity.get.call_count, 1)          # only the new face
+        np.testing.assert_allclose(faces[1].bbox, [255, 85, 285, 115])  # moved into frame coordinates
+        self.assertEqual(rec.app.det_model.detect.call_args.kwargs["input_size"], (640, 640))
+
+
+class SafeSaveTests(unittest.TestCase):
+    def test_saved_file_is_complete_and_no_temporary_file_is_left(self):
+        from python_engine.runtime_helpers import save_npy_atomic
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "UNK-015.npy"
+        path.write_bytes(b"\x00" * 64)                     # a damaged earlier file
+        data = np.arange(1024, dtype=np.float32).reshape(2, 512)
+        save_npy_atomic(path, data)
+        np.testing.assert_array_equal(np.load(path), data)
+        self.assertEqual([p.name for p in Path(folder.name).iterdir()], ["UNK-015.npy"])
+
+
+class RetireEnrolledUnknownTests(unittest.TestCase):
+    def setUp(self):
+        import config
+        from python_engine.reid_manager import ReIDManager
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        saved = config.DATA_DIR
+        config.DATA_DIR = self.folder.name
+        self.addCleanup(setattr, config, "DATA_DIR", saved)
+        self.reid = ReIDManager()
+        self.faces = AnonymousFaceReID(gallery_dir=str(Path(self.folder.name) / "faces"))
+        rng = np.random.default_rng(9)
+        self.ayan_face = unit(rng.normal(size=512))
+        self.old_id = self.reid.create_from_face("cam_a_697", "cam_a", unit(rng.normal(size=512)))
+        self.faces.add(self.old_id, self.ayan_face)
+        self.backup = str(Path(self.folder.name) / "backup")
+
+    def test_old_unknown_id_stops_matching_and_is_backed_up(self):
+        self.assertEqual(self.faces.match(self.ayan_face)[0], self.old_id)
+        faces_backup = str(Path(self.backup) / "faces")
+        body_backup = str(Path(self.backup) / "body")
+        self.assertTrue(self.faces.retire(self.old_id, faces_backup))
+        self.assertTrue(self.reid.retire_identity(self.old_id, body_backup))
+        self.assertIsNone(self.faces.match(self.ayan_face)[0])
+        self.assertNotIn(self.old_id, self.reid.unknown_gallery)
+        self.assertIsNone(self.reid.track_states["cam_a_697"]["global_id"])
+        # Both files are kept, one per folder (they share a name).
+        for folder in (faces_backup, body_backup):
+            self.assertEqual([p.name for p in Path(folder).iterdir()], [f"{self.old_id}.npy"])
+        self.assertFalse(self.faces.retire(self.old_id, faces_backup))
+        self.assertFalse(self.reid.retire_identity(self.old_id, body_backup))
+
+    def test_retired_id_is_dropped_from_presence_without_an_exit(self):
+        from python_engine.presence_events import PresenceTracker
+        presence = PresenceTracker(gap=30)
+        presence.observe(self.old_id, "cam_a", 0, known=False)
+        presence.observe(self.old_id, "cam_b", 0, known=False)
+        self.assertEqual(sorted(presence.forget_identity(self.old_id)), ["cam_a", "cam_b"])
+        self.assertEqual(presence.sweep("cam_a", 100) + presence.sweep("cam_b", 100), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

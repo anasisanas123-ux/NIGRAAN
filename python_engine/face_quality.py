@@ -26,16 +26,30 @@ def assess_quality(face, image, settings, enrollment=False):
     minimum = getattr(settings, 'FACE_ENROLL_MIN_SHARPNESS', 35) if enrollment else getattr(settings, 'FACE_MIN_SHARPNESS', 8)
     if not np.isfinite(sharpness) or sharpness < minimum:
         return rejected('severe_blur')
+    front_limit = getattr(settings, 'FACE_MAX_POSE', 45)
+    # Live matching may accept wider side views; enrollment never does.
+    pose_limit = front_limit if enrollment else max(front_limit, getattr(settings, 'FACE_MAX_MATCH_POSE', front_limit))
+    angle = 0.0
     pose = getattr(face, 'pose', None)
     if isinstance(pose, (list, tuple, np.ndarray)) and len(pose) >= 2:
-        if not np.isfinite(pose).all() or max(abs(float(pose[0])), abs(float(pose[1]))) > getattr(settings, 'FACE_MAX_POSE', 45):
+        if not np.isfinite(pose).all():
+            return rejected('pose')
+        angle = max(abs(float(pose[0])), abs(float(pose[1])))
+        if angle > pose_limit:
             return rejected('pose')
     soft = not enrollment and sharpness < getattr(settings, 'FACE_SOFT_SHARPNESS', 35)
+    side = not enrollment and angle > front_limit
     threshold = getattr(settings, 'RECOGNITION_THRESHOLD', .55)
+    margin = getattr(settings, 'FACE_MIN_MARGIN', .05)
     if soft:
         threshold = max(threshold, getattr(settings, 'FACE_SOFT_MATCH_THRESHOLD', .70))
-    return {'accepted':True, 'reason':'soft_requires_strong_match' if soft else 'clear',
-            'sharpness':sharpness, 'match_threshold':threshold, 'soft':soft}
+    if side:
+        threshold = max(threshold, getattr(settings, 'FACE_SIDE_MATCH_THRESHOLD', .65))
+        margin = max(margin, getattr(settings, 'FACE_SIDE_MIN_MARGIN', .08))
+    reason = ('soft_requires_strong_match' if soft else
+              'side_view_requires_strong_match' if side else 'clear')
+    return {'accepted':True, 'reason':reason, 'sharpness':sharpness, 'match_threshold':threshold,
+            'soft':soft, 'side':side, 'angle':angle, 'min_margin':margin}
 
 
 def quality(face, image, settings, enrollment=False):

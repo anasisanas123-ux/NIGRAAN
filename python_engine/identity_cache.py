@@ -34,6 +34,48 @@ def update_pending_hold(holds, key, face_pending, now, seconds):
     return False
 
 
+def face_contradicts_identity(counts, key, own_score, max_score, required):
+    """True once a track's face fails to match its own unknown ID `required`
+    checks in a row (the tracker probably moved the box onto someone else).
+
+    own_score is the face's best similarity to that ID's stored faces, or
+    None when the ID has no stored faces, which neither confirms nor refutes.
+    """
+    if own_score is None:
+        return False
+    if own_score >= max_score:
+        counts.pop(key, None)
+        return False
+    count = counts.get(key, 0) + 1
+    if count >= required:
+        counts.pop(key, None)
+        return True
+    counts[key] = count
+    return False
+
+
+def update_novel_face(counts, key, enrolled_score, unknown_score, now, max_score, required, window):
+    """Count consecutive face checks of a track that match nobody known.
+
+    Returns True once `required` checks in a row, each within `window`
+    seconds of the previous one, scored below `max_score` against every
+    enrolled person and every existing unknown face. Any matching check, or a
+    gap longer than the window, starts the count again.
+    """
+    for other, (_, seen) in list(counts.items()):
+        if now - seen > window:
+            counts.pop(other, None)
+    if enrolled_score >= max_score or unknown_score >= max_score:
+        counts.pop(key, None)
+        return False
+    count = counts.get(key, (0, now))[0] + 1
+    if count >= required:
+        counts.pop(key, None)
+        return True
+    counts[key] = (count, now)
+    return False
+
+
 def contested_track_keys(boxes, min_overlap, identities=None):
     """Keys whose box overlaps another box by at least min_overlap.
 

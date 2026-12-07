@@ -132,6 +132,33 @@ def enroll_identity():
         return {"success": False, "error": f"Could not enroll identity: {error}"}, 500
 
 
+@app.route("/enroll-folder", methods=["POST"])
+def enroll_identity_folder():
+    """Enroll from every photo saved in the person's folder (new and earlier)."""
+    if not _is_local_request():
+        return {
+            "success": False,
+            "error": "Enrollment is available through the local dashboard only.",
+        }, 403
+    if identity_recognizer is None:
+        return {"success": False, "error": "Recognition engine is not ready."}, 503
+    body = request.get_json(silent=True) or {}
+    try:
+        result = identity_recognizer.enroll_from_folder(
+            body.get("identity_id"),
+            body.get("name"),
+            body.get("folder"),
+            role=body.get("role", "student"),
+            valid_until=body.get("valid_until"),
+        )
+        return {"success": True, "data": result}
+    except ValueError as error:
+        return {"success": False, "error": str(error)}, 400
+    except Exception as error:
+        app.logger.exception("Folder enrollment failed")
+        return {"success": False, "error": f"Could not enroll identity: {error}"}, 500
+
+
 @app.route("/identity/<identity_id>", methods=["DELETE"])
 def remove_identity(identity_id):
     if not _is_local_request():

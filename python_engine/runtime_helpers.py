@@ -1,8 +1,29 @@
 """Detection logging and shared numeric helpers."""
 
+import os
+import tempfile
+
 import requests
 import numpy as np
 import config
+
+
+def save_npy_atomic(path, array):
+    """Write a .npy file so a crash or a stopped engine never leaves it half
+    written: the data goes to a temporary file that then replaces the old one.
+    """
+    path = str(path)
+    folder = os.path.dirname(path) or "."
+    fd, temp = tempfile.mkstemp(prefix=".tmp-", suffix=".npy", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            np.save(stream, array, allow_pickle=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
 
 
 def post_detection(data):

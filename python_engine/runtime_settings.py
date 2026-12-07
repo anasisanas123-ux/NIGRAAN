@@ -2,11 +2,13 @@
 
 NEW_UNK_MIN_BODY_CONF = 0.50
 
-ANON_FACE_HOLD_MIN_SCORE = 0.52
+# Siblings scored up to 0.50 against each other: holding a new face
+# below 0.58 blocked distinct children from getting their own IDs.
+ANON_FACE_HOLD_MIN_SCORE = 0.58
 
 ANON_FACE_HOLD_MIN_MARGIN = 0.08
 
-ANON_FACE_HOLD_STRONG_SCORE = 0.60
+ANON_FACE_HOLD_STRONG_SCORE = 0.66
 
 ANON_FACE_HOLD_SECONDS = 4.0
 

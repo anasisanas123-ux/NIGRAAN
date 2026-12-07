@@ -254,6 +254,36 @@ class BodyOnlyNewIdTests(unittest.TestCase):
         self.assertGreaterEqual(clock["t"] - 1000.0, config.REID_NEW_ID_MIN_SECONDS)
 
 
+class RecentBodyMatchTests(unittest.TestCase):
+    def setUp(self):
+        import config
+        from python_engine.reid_manager import ReIDManager
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        saved = config.DATA_DIR
+        config.DATA_DIR = folder.name
+        self.addCleanup(setattr, config, "DATA_DIR", saved)
+        self.reid = ReIDManager()
+        rng = np.random.default_rng(21)
+        self.dress = unit(rng.normal(size=512))
+        self.woman = self.reid._create_identity(self.dress, "cam_a")
+        self.other = unit(rng.normal(size=512))
+
+    def test_same_body_seen_moments_ago_on_this_camera_is_found(self):
+        import time as clock
+        now = clock.time()
+        self.assertEqual(self.reid.recent_body_match(self.dress, "cam_a", now, 0.80, 120), self.woman)
+
+    def test_different_body_other_camera_or_long_ago_is_not(self):
+        import time as clock
+        now = clock.time()
+        self.assertIsNone(self.reid.recent_body_match(self.other, "cam_a", now, 0.80, 120))
+        self.assertIsNone(self.reid.recent_body_match(self.dress, "cam_b", now, 0.80, 120))
+        self.assertIsNone(self.reid.recent_body_match(self.dress, "cam_a", now + 300, 0.80, 120))
+        similar = face_at(0.5, self.dress, self.other)   # children in similar clothes
+        self.assertIsNone(self.reid.recent_body_match(similar, "cam_a", now, 0.80, 120))
+
+
 class SafeSaveTests(unittest.TestCase):
     def test_saved_file_is_complete_and_no_temporary_file_is_left(self):
         from python_engine.runtime_helpers import save_npy_atomic

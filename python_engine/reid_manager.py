@@ -955,6 +955,18 @@ class ReIDManager:
                 return (None, best_score, margin)
             return (best_id, best_score, margin)
 
+    def recent_body_match(self, embedding, camera_id, now, min_score, window):
+        """An UNK seen on this camera within `window` seconds whose body
+        strongly matches (>= min_score), or None. Used to stop one person
+        whose face is briefly unclear (hand over face, turning) from being
+        given a second ID while their body is plainly the same."""
+        best_id, best_score, _ = self.body_evidence(embedding, camera_id)
+        if best_id is None or best_score < min_score:
+            return None
+        with self.lock:
+            last_seen = float(self.unknown_gallery.get(best_id, {}).get("last_seen", 0.0))
+        return best_id if now - last_seen <= window else None
+
     def _active_elsewhere(self, global_id, except_track, now, window=2.0):
         return any(
             key != except_track and state.get("global_id") == global_id

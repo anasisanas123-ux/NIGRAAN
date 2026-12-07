@@ -290,6 +290,10 @@ def camera_worker(cam_id, source, result_queue, context):
     face_seen_at = {}
     FACE_KEEPS_BOX_VISIBLE = 10.0
     NEW_FACE_MAX_SCORE = 0.40
+    # No face-based new ID while the body matches an UNK seen on this camera
+    # within the window (one person whose face is briefly occluded).
+    NEW_FACE_BODY_SAME_SCORE = 0.80
+    NEW_FACE_BODY_SAME_WINDOW = 120.0
     NEW_FACE_CONFIRMATIONS = 3
     NEW_FACE_WINDOW = 3.0
 
@@ -1761,6 +1765,19 @@ def camera_worker(cam_id, source, result_queue, context):
                             required=NEW_FACE_CONFIRMATIONS,
                             window=NEW_FACE_WINDOW,
                         )
+                        if novel:
+                            # Same body as someone seen here moments ago: one
+                            # person whose face is briefly unclear (hand over
+                            # face), not a new person. Children in similar
+                            # clothes matched each other's bodies at about 0.5.
+                            same_body = reid.recent_body_match(
+                                body_emb, cam_id, now,
+                                NEW_FACE_BODY_SAME_SCORE, NEW_FACE_BODY_SAME_WINDOW,
+                            )
+                            if same_body is not None:
+                                print(f"[FACE NEW SKIPPED] {tracker_key}: body matches "
+                                      f"{same_body} seen here moments ago")
+                                novel = False
                         if novel:
                             snap = (
                                 cv2.cvtColor(body_crop, cv2.COLOR_RGB2BGR)

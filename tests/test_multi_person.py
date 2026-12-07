@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -226,6 +226,32 @@ class NewIdentityQualityTests(unittest.TestCase):
         self.assertFalse(ok(self.face(), None, config))            # angle unknown
         self.assertFalse(ok(np.full((120, 120, 3), 120, np.uint8), 10, config))  # blurred/flat
         self.assertFalse(ok(None, 10, config))
+
+
+class BodyOnlyNewIdTests(unittest.TestCase):
+    def test_body_only_id_waits_until_the_person_has_been_in_view_long_enough(self):
+        import config
+        from python_engine.reid_manager import ReIDManager
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        saved = config.DATA_DIR
+        config.DATA_DIR = folder.name
+        self.addCleanup(setattr, config, "DATA_DIR", saved)
+        reid = ReIDManager()
+        rng = np.random.default_rng(11)
+        reid._create_identity(unit(rng.normal(size=512)), "cam_a")      # someone else, seen before
+        body = unit(rng.normal(size=512))                               # clearly a new body
+        clock = {"t": 1000.0}
+        with patch("python_engine.reid_manager.time.time", lambda: clock["t"]):
+            created = None
+            for frame in range(120):                                    # 8.5 AI frames per second, 14 s
+                clock["t"] = 1000.0 + frame / 8.5
+                created, _ = reid.find_or_create(body + rng.normal(0, 0.01, 512), "cam_a", "cam_a_1",
+                                                 bbox=[100, 100, 300, 600])
+                if created:
+                    break
+        self.assertIsNotNone(created)
+        self.assertGreaterEqual(clock["t"] - 1000.0, config.REID_NEW_ID_MIN_SECONDS)
 
 
 class SafeSaveTests(unittest.TestCase):

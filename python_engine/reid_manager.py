@@ -49,6 +49,10 @@ class ReIDManager:
         # NEW PERSON SETTINGS
         # =====================================================
         self.new_id_frames = max(getattr(config, "REID_NEW_ID_FRAMES", 8), 8)
+        # A body-only new ID also needs the track to have been in view this
+        # long, so an enrolled person can show their face first (at the capped
+        # AI rate, 8 frames is only about one second).
+        self.new_id_min_seconds = float(getattr(config, "REID_NEW_ID_MIN_SECONDS", 6.0))
         self.new_person_threshold = getattr(config, "REID_NEW_PERSON_THRESHOLD", 0.50)
 
         # =====================================================
@@ -474,6 +478,9 @@ class ReIDManager:
     # =========================================================
     # CREATE NEW ID
     # =========================================================
+
+    def _in_view_long_enough(self, state, now):
+        return now - float(state.get("first_seen", now)) >= self.new_id_min_seconds
 
     def _create_identity(self, embedding, camera_id, frame=None, initial_embeddings=None):
         global_id = f"UNK-" f"{self.next_global_id:03d}"
@@ -1149,7 +1156,7 @@ class ReIDManager:
             if not self.unknown_gallery:
                 state["new_count"] += 1
                 first_required = min(self.new_id_frames, 5)
-                if state["new_count"] < first_required:
+                if state["new_count"] < first_required or not self._in_view_long_enough(state, now):
                     return (None, 0.0)
                 new_id = self._create_identity(
                     embedding=track_embedding,
@@ -1273,7 +1280,7 @@ class ReIDManager:
                         f"/"
                         f"{self.new_id_frames}"
                     )
-                    if state["new_count"] < self.new_id_frames:
+                    if state["new_count"] < self.new_id_frames or not self._in_view_long_enough(state, now):
                         return (None, best_score)
                     new_id = self._create_identity(
                         embedding=track_embedding,

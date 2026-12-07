@@ -154,6 +154,10 @@ REID_MIN_MARGIN = 0.12
 REID_CONFIRM_FRAMES = 3
 
 REID_NEW_ID_FRAMES = 8
+# ...and the person must have been in view this long before a body-only new
+# unknown ID: the enrolled user, so close to the webcam that only eyes and
+# forehead were visible, was logged as unknown after about one second.
+REID_NEW_ID_MIN_SECONDS = 6.0
 
 REID_MAX_GALLERY_EMBEDDINGS = 20
 

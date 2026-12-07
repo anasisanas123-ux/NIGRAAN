@@ -1,5 +1,7 @@
 """Keep local tracking caches consistent with live enrollment and removal."""
 
+import numpy as np
+
 
 def invalidate_inactive(recognizer, confirmed, locked):
     for cache in (confirmed, locked):
@@ -54,25 +56,37 @@ def face_contradicts_identity(counts, key, own_score, max_score, required):
     return False
 
 
-def update_novel_face(counts, key, enrolled_score, unknown_score, now, max_score, required, window):
+def update_novel_face(counts, key, enrolled_score, unknown_score, now, max_score, required, window,
+                      embedding=None, min_consistency=None):
     """Count consecutive face checks of a track that match nobody known.
 
     Returns True once `required` checks in a row, each within `window`
     seconds of the previous one, scored below `max_score` against every
     enrolled person and every existing unknown face. Any matching check, or a
     gap longer than the window, starts the count again.
+
+    With `embedding` and `min_consistency`, the counted faces must also match
+    each other: a face half-hidden behind a hand or cloth changes from check
+    to check and is not enough to declare a new person.
     """
-    for other, (_, seen) in list(counts.items()):
-        if now - seen > window:
+    for other, entry in list(counts.items()):
+        if now - entry[1] > window:
             counts.pop(other, None)
     if enrolled_score >= max_score or unknown_score >= max_score:
         counts.pop(key, None)
         return False
-    count = counts.get(key, (0, now))[0] + 1
+    count, _, faces = counts.get(key, (0, now, []))
+    if embedding is not None and min_consistency is not None:
+        emb = np.asarray(embedding, dtype=np.float32)
+        emb = emb / max(float(np.linalg.norm(emb)), 1e-9)
+        if any(float(np.dot(emb, earlier)) < min_consistency for earlier in faces):
+            count, faces = 0, []           # inconsistent: start again from this face
+        faces = faces + [emb]
+    count += 1
     if count >= required:
         counts.pop(key, None)
         return True
-    counts[key] = (count, now)
+    counts[key] = (count, now, faces)
     return False
 
 

@@ -122,6 +122,26 @@ class SwappedBoxTests(unittest.TestCase):
         self.assertFalse(reid.release_track("cam_a_404"))
 
 
+class ConsistentNewFaceTests(unittest.TestCase):
+    def check(self, counts, emb, now):
+        return update_novel_face(counts, "cam_a_248", 0.1, 0.2, now, max_score=0.40, required=3,
+                                 window=3.0, embedding=emb, min_consistency=0.50)
+
+    def test_a_steady_new_face_creates_an_id(self):
+        rng = np.random.default_rng(31)
+        face, other = unit(rng.normal(size=512)), unit(rng.normal(size=512))
+        counts = {}
+        self.assertFalse(self.check(counts, face_at(0.90, face, other), 0.0))
+        self.assertFalse(self.check(counts, face_at(0.85, face, other), 0.3))
+        self.assertTrue(self.check(counts, face_at(0.88, face, other), 0.6))
+
+    def test_a_face_that_keeps_changing_behind_a_hand_does_not(self):
+        rng = np.random.default_rng(32)
+        counts = {}
+        for t in range(10):                      # unrelated-looking faces each check
+            self.assertFalse(self.check(counts, unit(rng.normal(size=512)), t * 0.3))
+
+
 class FaceCreatedIdentityTests(unittest.TestCase):
     def test_new_identity_is_created_once_and_bound_to_the_track(self):
         import config

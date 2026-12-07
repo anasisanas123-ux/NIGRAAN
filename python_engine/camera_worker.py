@@ -293,6 +293,9 @@ def camera_worker(cam_id, source, result_queue, context):
     # No face-based new ID while the body matches an UNK seen on this camera
     # within the window (one person whose face is briefly occluded).
     NEW_FACE_BODY_SAME_SCORE = 0.80
+    # The faces counted toward a new ID must match each other this well
+    # (same person's own samples today: 0.53-0.95).
+    NEW_FACE_SELF_CONSISTENCY = 0.50
     NEW_FACE_BODY_SAME_WINDOW = 120.0
     NEW_FACE_CONFIRMATIONS = 3
     NEW_FACE_WINDOW = 3.0
@@ -1764,6 +1767,8 @@ def camera_worker(cam_id, source, result_queue, context):
                             max_score=NEW_FACE_MAX_SCORE,
                             required=NEW_FACE_CONFIRMATIONS,
                             window=NEW_FACE_WINDOW,
+                            embedding=face_embedding,
+                            min_consistency=NEW_FACE_SELF_CONSISTENCY,
                         )
                         if novel:
                             # Same body as someone seen here moments ago: one

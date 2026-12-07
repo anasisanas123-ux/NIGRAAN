@@ -4,6 +4,7 @@ import threading
 import time
 import cv2
 import config
+from python_engine.box_smoothing import BoxSmoother
 
 
 class CameraPreview:
@@ -24,6 +25,8 @@ class CameraPreview:
         self.activity_models, self.zones = activity_models, zones
         self.lock = threading.Lock()
         self.result = None
+        # Display only: steadies drawn boxes, raw boxes stay unchanged.
+        self.smoother = BoxSmoother()
         self.thread = threading.Thread(target=self.run, daemon=True, name=f"preview-{camera}")
 
     def submit(self, packet, detections):
@@ -53,12 +56,17 @@ class CameraPreview:
         size = (max(1, round(source_width * ratio)), max(1, round(source_height * ratio)))
         small = cv2.resize(packet.frame, size) if ratio != 1 else packet.frame.copy()
         scaled = []
+        now = time.monotonic()
         for detection in detections:
             item = dict(detection)
+            track = item.get("tracker_id")
             for key in ("bbox", "body_bbox", "face_bbox"):
                 if item.get(key) is not None:
-                    item[key] = [round(v * ratio) for v in item[key]]
+                    box = [v * ratio for v in item[key]]
+                    item[key] = (self.smoother.smooth((track, key), box, now)
+                                 if track is not None else [round(v) for v in box])
             scaled.append(item)
+        self.smoother.forget_stale(now)
         output = self.annotator.draw(small, scaled)
         for model in self.activity_models:
             model.update(self.camera, packet.frame)

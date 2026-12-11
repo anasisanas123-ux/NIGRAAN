@@ -929,7 +929,7 @@ body::after{
     <form class="history-filters" id="history-form">
       <label>Person, name, or track ID<input id="history-query" type="search" maxlength="100" placeholder="e.g. UNK-001 or student ID"></label>
       <label>Camera<select id="history-camera"><option value="">All cameras</option><option value="cam_a">Camera A</option><option value="cam_b">Camera B</option></select></label>
-      <label>Event<select id="history-event"><option value="">All events</option><option value="entered">Entry</option><option value="first_seen">First seen</option><option value="camera_transition">Camera transition</option><option value="reidentified">Reidentified</option></select></label>
+      <label>Event<select id="history-event"><option value="">All events</option><option value="entered">Entry</option><option value="first_seen">First seen</option><option value="camera_transition">Camera transition</option><option value="reappeared">Reappeared</option><option value="exited">Exit</option><option value="reidentified">Reidentified</option></select></label>
       <label>From<input id="history-from" type="datetime-local"></label>
       <label>To<input id="history-to" type="datetime-local"></label>
       <button class="add-btn" type="submit">Search</button>
@@ -1157,7 +1157,8 @@ body::after{
             <button class="enroll-btn visitor-retake-btn" onclick="clearEnrollmentSamples()">Clear samples</button>
           </div>
         </div>
-        <div class="visitor-photo-hint" id="e-sample-count">0 face samples. Capture at least 3, turning your head slightly between shots.</div>
+        <div id="e-pose-prompt" style="margin:10px 0 4px;padding:10px 12px;border:1px solid #c9a227;border-radius:6px;color:#ffd24a;font-weight:600;font-size:1.05rem">Photo 1 of 12: Look straight at the camera</div>
+        <div class="visitor-photo-hint" id="e-sample-count">0 face samples. Follow the prompts above: 12 photos at different head angles give the best recognition.</div>
         <button class="enroll-btn" id="enroll-start-btn" onclick="startEnrollment()">&#10003; Enroll and update recognition</button>
         <div class="enroll-status" id="enroll-status"></div>
       </div>
@@ -1568,6 +1569,7 @@ function updateStats(){
   document.getElementById('log-count').textContent=logCount+' entries';
 }
 let liveEventVersion=0;
+let statsRefreshTimer=null;
 function loadStats(){
   const versionAtRequest=liveEventVersion;
   fetch('/api/detections/stats').then(r=>r.json()).then(d=>{
@@ -1600,10 +1602,10 @@ function addLog(d,isLive=true){
   const addText=(className,value)=>{ const node=document.createElement('span'); node.className=className; node.textContent=value; el.appendChild(node); };
   addText('log-name',d.student_name||d.person_name||'Unknown');
   addText('log-cam',d.camera_id||'—');
-  const eventLabels={entered:'Entry',first_seen:'First seen',reidentified:'Reidentified',camera_transition:'Camera change',reappeared:'Reappeared'};
   const eventType=String(d.event_type||'detected').toLowerCase();
-  addText('log-event',eventLabels[eventType]||eventType.replaceAll('_',' '));
-  addText(`log-conf ${d.is_known?'high':'low'}`,conf);
+  addText('log-event',eventLabel(eventType,d));
+  // An exit has no match score; show how long the person stayed instead.
+  addText(`log-conf ${d.is_known?'high':'low'}`,eventType==='exited'?formatStay(d.duration_seconds):conf);
   addText('log-time',time);
   const body=document.getElementById('log-body');
   const eventId=String(d._id||key);
@@ -1614,11 +1616,13 @@ function addLog(d,isLive=true){
   body.insertBefore(el,before||null);
   if(body.children.length>50) body.removeChild(body.lastChild);
   logCount=body.querySelectorAll('.log-item').length;
-  if(isLive){
-    liveEventVersion++;
-    total++;
-    if(d.is_known){ known++; flash('card-known'); } else { unknown++; flash('card-unknown'); }
+  if(isLive&&eventType!=='exited'){
+    // The cards count different people today, which only the server knows,
+    // so refresh them instead of adding one per log line.
+    flash(d.is_known?'card-known':'card-unknown');
     flash('card-total');
+    clearTimeout(statsRefreshTimer);
+    statsRefreshTimer=setTimeout(loadStats,1500);
   }
   updateStats();
   return true;
@@ -1629,6 +1633,19 @@ function clearLog(){
 }
 
 const alertedIds=new Set();
+// An unknown person raises at most one alert per camera in this window,
+// however often they come and go, and never for leaving.
+const UNKNOWN_ALERT_COOLDOWN_MS=10*60*1000;
+const unknownAlertedAt=new Map();
+function alertUnknownArrival(d){
+  if(d.is_known||String(d.event_type||'').toLowerCase()==='exited')return;
+  const gid=d.global_person_id||d.person_id||d.student_id||d.tracker_id||'—';
+  const key=`${gid}:${d.camera_id||''}`;
+  const now=Date.now();
+  if(now-(unknownAlertedAt.get(key)||0)<UNKNOWN_ALERT_COOLDOWN_MS)return;
+  unknownAlertedAt.set(key,now);
+  addAlert('danger','Unknown person detected',`${d.student_name||d.person_name||'Unknown'} on ${d.camera_id} — ID: ${gid}`,`unknown:${key}:${now}`);
+}
 function addAlert(type,title,sub,gid=null){
   if(gid&&alertedIds.has(gid)) return;
   if(gid) alertedIds.add(gid);
@@ -1751,9 +1768,20 @@ async function loadBehaviorAlerts(){
   finally{behaviorLoading=false;}
 }
 
-function eventLabel(eventType){
-  const labels={entered:'Entry',first_seen:'First seen',reidentified:'Reidentified',camera_transition:'Camera change',reappeared:'Reappeared'};
-  const key=String(eventType||'detected').toLowerCase();return labels[key]||key.replaceAll('_',' ');
+function formatStay(seconds){
+  const s=Number(seconds);
+  if(!Number.isFinite(s)||s<0)return '—';
+  if(s<60)return `${Math.round(s)} s`;
+  if(s<3600)return `${Math.round(s/60)} min`;
+  return `${Math.floor(s/3600)} h ${Math.round((s%3600)/60)} min`;
+}
+function eventLabel(eventType,item){
+  const labels={entered:'Entry',first_seen:'First seen',reidentified:'Reidentified',camera_transition:'Camera change',reappeared:'Reappeared',exited:'Exit'};
+  const key=String(eventType||'detected').toLowerCase();
+  let label=labels[key]||key.replaceAll('_',' ');
+  if(key==='camera_transition'&&item?.previous_camera)label+=` from ${item.previous_camera}`;
+  if(key==='exited'&&item&&item.duration_seconds!=null)label+=` · stayed ${formatStay(item.duration_seconds)}`;
+  return label;
 }
 function historyText(value){return value===undefined||value===null||value===''?'—':String(value)}
 function renderHistoryRows(events){
@@ -1766,7 +1794,7 @@ function renderHistoryRows(events){
     const person=document.createElement('div');person.className='history-person';person.textContent=historyText(item.person_name||item.student_name||item.global_person_id||item.person_id);
     const detail=document.createElement('div');detail.className='history-detail';
     const when=item.timestamp?new Date(item.timestamp).toLocaleString():'—';
-    detail.textContent=`${when} · ${historyText(item.camera_name||item.camera_id)} · ${eventLabel(item.event_type)} · ${item.is_known?'Known':'Unknown'}`;
+    detail.textContent=`${when} · ${historyText(item.camera_name||item.camera_id)} · ${eventLabel(item.event_type,item)} · ${item.is_known?'Known':'Unknown'}`;
     main.append(person,detail);row.appendChild(main);
     const identity=item.global_person_id||item.person_id||item.student_id;
     if(identity){const button=document.createElement('button');button.type='button';button.textContent='View timeline';button.addEventListener('click',()=>loadTimeline(identity));row.appendChild(button);}
@@ -1820,7 +1848,7 @@ async function loadTimeline(identity){
     const fragment=document.createDocumentFragment();
     data.data.forEach(item=>{
       const row=document.createElement('article');row.className='timeline-row';const main=document.createElement('div');main.className='history-main';
-      const title=document.createElement('div');title.className='history-person';title.textContent=`${historyText(item.camera_name||item.camera_id)} · ${eventLabel(item.event_type)}`;
+      const title=document.createElement('div');title.className='history-person';title.textContent=`${historyText(item.camera_name||item.camera_id)} · ${eventLabel(item.event_type,item)}`;
       const detail=document.createElement('div');detail.className='history-detail';detail.textContent=item.timestamp?new Date(item.timestamp).toLocaleString():'—';main.append(title,detail);row.appendChild(main);fragment.appendChild(row);
     });root.appendChild(fragment);
   }catch(error){root.replaceChildren(Object.assign(document.createElement('div'),{className:'placeholder',textContent:error.message}));}
@@ -1833,7 +1861,7 @@ function resetAllLogs(){
     if(d.success){
       clearLog();
       document.getElementById('alert-body').innerHTML='<div class="placeholder">No alerts yet.</div>';
-      alertedIds.clear(); alertCount=0; cross=0; total=0; known=0; unknown=0; updateStats();
+      alertedIds.clear(); unknownAlertedAt.clear(); alertCount=0; cross=0; total=0; known=0; unknown=0; updateStats();
     }
   }).catch(()=>{});
 }
@@ -2355,7 +2383,7 @@ function initSocket(){
   const socket=io({transports:['websocket'],reconnection:true,reconnectionDelay:500});
   socket.on('connect',()=>{ document.getElementById('conn-badge').textContent='Connected'; document.getElementById('conn-badge').className='conn-badge connected'; loadRecent(); loadStats(); });
   socket.on('disconnect',()=>{ document.getElementById('conn-badge').textContent='Disconnected'; document.getElementById('conn-badge').className='conn-badge disconnected'; });
-  socket.on('new_detection',d=>{ const added=addLog(d,true); if(added&&!d.is_known){ const gid=d.global_person_id||d.person_id||d.student_id||d.tracker_id; addAlert('danger','Unknown person detected',`${d.student_name||d.person_name||'Unknown'} on ${d.camera_id} — ID: ${gid||'—'}`,`${gid||''}:${d.camera_id||''}:${d.event_type||''}`); } });
+  socket.on('new_detection',d=>{ const added=addLog(d,true); if(added) alertUnknownArrival(d); });
   socket.on('cross_camera',d=>{ cross++; flash('card-cross'); updateStats(); addAlert('info','Cross-camera match',`${d.global_id} tracked on ${(d.cameras||[]).join(' → ')}`); });
   socket.on('behavior_alert',handleBehaviorAlert);
   socket.on('unknown_merged',m=>{
@@ -2371,7 +2399,7 @@ function initSocket(){
   socket.on('exam_changed',()=>{ if(isActiveTab('exam')){ refreshExamActive(); loadExamReports(); } });
   socket.on('visitor_registered',()=>{ if(document.getElementById('dash-visitors').classList.contains('active')) loadVisitors(); });
   socket.on('visitor_checked_out',()=>{ if(document.getElementById('dash-visitors').classList.contains('active')) loadVisitors(); });
-  socket.on('reset',()=>{ clearLog(); document.getElementById('alert-body').innerHTML='<div class="placeholder">No alerts yet.</div>'; alertedIds.clear(); alertCount=0; cross=0; total=0; known=0; unknown=0; updateStats(); });
+  socket.on('reset',()=>{ clearLog(); document.getElementById('alert-body').innerHTML='<div class="placeholder">No alerts yet.</div>'; alertedIds.clear(); unknownAlertedAt.clear(); alertCount=0; cross=0; total=0; known=0; unknown=0; updateStats(); });
 }
 setInterval(loadStats,15000);
 
@@ -2424,9 +2452,34 @@ document.getElementById('modal').addEventListener('click',e=>{ if(e.target===doc
 function setStatus(id,type,msg){ const el=document.getElementById(id); el.style.display='block'; el.className='enroll-status '+type; el.textContent=msg; }
 const eCamera = new CaptureCamera(document.getElementById('e-video'), document.getElementById('e-camera-source'));
 const eSamples=[];
+// Guided head angles: front, left, right, up, down and in between, so a
+// person can be recognised when not facing the camera. Turns beyond about
+// 45 degrees are rejected for enrollment, so the prompts stay below that.
+const E_MAX=12;
+const E_POSES=[
+  'Look straight at the camera',
+  'Turn your head slightly LEFT (about 20°)',
+  'Turn your head further LEFT (about 40°)',
+  'Turn your head slightly RIGHT (about 20°)',
+  'Turn your head further RIGHT (about 40°)',
+  'Look slightly UP',
+  'Look slightly DOWN',
+  'Turn slightly LEFT and look slightly DOWN',
+  'Turn slightly RIGHT and look slightly DOWN',
+  'Turn slightly LEFT and look slightly UP',
+  'Turn slightly RIGHT and look slightly UP',
+  'Look straight again, a little closer to the camera',
+];
+function enrollmentPosePrompt(){
+  return eSamples.length>=E_MAX
+    ?`All ${E_MAX} photos taken. Click "Enroll and update recognition".`
+    :`Photo ${eSamples.length+1} of ${E_MAX}: ${E_POSES[eSamples.length]}`;
+}
 function updateEnrollmentSampleCount(){
   const el=document.getElementById('e-sample-count');
-  el.textContent=`${eSamples.length} face sample${eSamples.length===1?'':'s'}. ${eSamples.length>=3?'Ready to enroll.':'Capture at least 3, turning your head slightly between shots.'}`;
+  el.textContent=`${eSamples.length} face sample${eSamples.length===1?'':'s'}. ${eSamples.length>=3?`Ready to enroll${eSamples.length<E_MAX?` (all ${E_MAX} angles give the best recognition)`:''}.`:'Capture at least 3; all 12 angles give the best recognition.'}`;
+  const prompt=document.getElementById('e-pose-prompt');
+  if(prompt)prompt.textContent=enrollmentPosePrompt();
 }
 function stopEnrollmentCamera(){
   eCamera.stop();
@@ -2451,7 +2504,7 @@ async function startEnrollmentCamera(){
   } catch(error) {if(error.name==='AbortError')return;stopEnrollmentCamera();setStatus('enroll-status','error',error.message);}
 }
 function addEnrollmentSample(source){
-  if(eSamples.length>=8){setStatus('enroll-status','error','You can enroll up to 8 photos. Clear samples to start again.');return;}
+  if(eSamples.length>=E_MAX){setStatus('enroll-status','error',`You can enroll up to ${E_MAX} photos at a time. Enroll these first, or clear samples to start again.`);return;}
   const canvas=document.getElementById('e-canvas');
   const width=source.videoWidth||source.naturalWidth||source.width;
   const height=source.videoHeight||source.naturalHeight||source.height;
@@ -2467,7 +2520,9 @@ function addEnrollmentSample(source){
 function captureEnrollmentSample(){
   try {
     addEnrollmentSample(eCamera.source());
-    setStatus('enroll-status','info',`Captured sample ${eSamples.length}. Turn your face slightly, then capture another.`);
+    setStatus('enroll-status','info',eSamples.length>=E_MAX
+      ?`Captured photo ${eSamples.length}. All angles done.`
+      :`Captured photo ${eSamples.length}. Next: ${E_POSES[eSamples.length]}.`);
   } catch(error) {setStatus('enroll-status','error',error.message);}
 }
 async function loadEnrollmentPhotoFiles(event){
@@ -2475,7 +2530,7 @@ async function loadEnrollmentPhotoFiles(event){
   if(!files.length)return;
   for(const file of files){
     if(!file.type.startsWith('image/')||file.size>10*1024*1024){setStatus('enroll-status','error','Choose image files smaller than 10 MB each.');continue;}
-    if(eSamples.length>=8)break;
+    if(eSamples.length>=E_MAX)break;
     const url=URL.createObjectURL(file);
     try{const image=new Image();await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(new Error('Could not open '+file.name));image.src=url;});addEnrollmentSample(image);}
     catch(e){setStatus('enroll-status','error',e.message);}
@@ -2511,7 +2566,8 @@ async function startEnrollment(){
     if(!response.ok||!data.success)throw new Error(data.error||`Enrollment failed (${response.status}).`);
     document.getElementById('e-id').value='';document.getElementById('e-name').value='';
     clearEnrollmentSamples();stopEnrollmentCamera();
-    setStatus('enroll-status','success',`${name} enrolled. The recognition gallery is live; an existing unknown track will be checked again on its next camera frames.`);
+    setStatus('enroll-status',data.data?.new_photos_used===0?'error':'success',
+      `${data.message||`${name} enrolled.`} Recognition is live; adding photos again later keeps these ones.`);
   }catch(e){setStatus('enroll-status','error',e.message||'Enrollment failed.');}
   finally{button.disabled=false;button.textContent='✓ Enroll and update recognition';}
 }

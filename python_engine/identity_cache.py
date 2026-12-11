@@ -1,5 +1,7 @@
 """Keep local tracking caches consistent with live enrollment and removal."""
 
+import numpy as np
+
 
 def invalidate_inactive(recognizer, confirmed, locked):
     for cache in (confirmed, locked):
@@ -31,6 +33,60 @@ def update_pending_hold(holds, key, face_pending, now, seconds):
         holds[key] = now + seconds
         return True
     holds.pop(key, None)
+    return False
+
+
+def face_contradicts_identity(counts, key, own_score, max_score, required):
+    """True once a track's face fails to match its own unknown ID `required`
+    checks in a row (the tracker probably moved the box onto someone else).
+
+    own_score is the face's best similarity to that ID's stored faces, or
+    None when the ID has no stored faces, which neither confirms nor refutes.
+    """
+    if own_score is None:
+        return False
+    if own_score >= max_score:
+        counts.pop(key, None)
+        return False
+    count = counts.get(key, 0) + 1
+    if count >= required:
+        counts.pop(key, None)
+        return True
+    counts[key] = count
+    return False
+
+
+def update_novel_face(counts, key, enrolled_score, unknown_score, now, max_score, required, window,
+                      embedding=None, min_consistency=None):
+    """Count consecutive face checks of a track that match nobody known.
+
+    Returns True once `required` checks in a row, each within `window`
+    seconds of the previous one, scored below `max_score` against every
+    enrolled person and every existing unknown face. Any matching check, or a
+    gap longer than the window, starts the count again.
+
+    With `embedding` and `min_consistency`, the counted faces must also match
+    each other: a face half-hidden behind a hand or cloth changes from check
+    to check and is not enough to declare a new person.
+    """
+    for other, entry in list(counts.items()):
+        if now - entry[1] > window:
+            counts.pop(other, None)
+    if enrolled_score >= max_score or unknown_score >= max_score:
+        counts.pop(key, None)
+        return False
+    count, _, faces = counts.get(key, (0, now, []))
+    if embedding is not None and min_consistency is not None:
+        emb = np.asarray(embedding, dtype=np.float32)
+        emb = emb / max(float(np.linalg.norm(emb)), 1e-9)
+        if any(float(np.dot(emb, earlier)) < min_consistency for earlier in faces):
+            count, faces = 0, []           # inconsistent: start again from this face
+        faces = faces + [emb]
+    count += 1
+    if count >= required:
+        counts.pop(key, None)
+        return True
+    counts[key] = (count, now, faces)
     return False
 
 

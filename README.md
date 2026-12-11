@@ -1,10 +1,73 @@
-# NIGRAAN campus surveillance
+# NIGRAAN — AI Campus Surveillance System
 
-Run commands from this project folder. Existing `main.py` and `multi_camera.py`
-launch commands are preserved. Model weights, enrollment data and thresholds are
-unchanged by the performance refactor.
+NIGRAAN (Urdu for "the one who watches over") is a final-year project that turns
+ordinary webcams and CCTV cameras into a smart campus security system. It
+recognises enrolled students and staff by face in real time, gives everyone else
+a stable **Unknown** ID, follows people across cameras, and keeps a clean log of
+who arrived, where, and for how long. A web dashboard shows the live cameras,
+logs, alerts and reports.
+
+## Features
+
+**Face recognition**
+- Real-time recognition with InsightFace (SCRFD face detector + ArcFace),
+  accelerated on an NVIDIA GPU.
+- Works on front and side views (up to about 75°). Side views must pass stricter
+  checks, so a turned face is not given the wrong name.
+- Everyone enrolled in the database is shown by name. Anyone else gets an Unknown
+  ID (`UNK-001`, `UNK-002`, ...) that stays the same when they come back.
+- Several people in view each keep their own ID, including look-alikes such as
+  siblings.
+- Person tracking (YOLOv8 + BoT-SORT) and body re-identification (OSNet) keep a
+  person's identity while their face is turned away.
+- Works with USB webcams and IP/CCTV cameras (RTSP).
+- Recognition zones: draw an area on a camera, and only people inside it are
+  recognised and logged.
+
+**Enrollment**
+- Guided enrollment from the dashboard: 12 face angles (front, left, right, up,
+  down and in between), captured from any camera, including CCTV.
+- New photos are added to a person's existing data and never replace it. Every
+  photo is checked; unusable ones (no face, too dark, blurry or too small) are
+  rejected with the reason.
+
+**Logs and alerts**
+- One log per visit, not one per frame: *Entered*, *Reappeared*, *Camera change*
+  and *Exit* (with how long the person stayed).
+- A poor view of an enrolled person (head down, dim light, too close) is held
+  until the face is clear, instead of being logged as a new unknown person.
+- Unknown-arrival alerts have a cooldown, so phones and devices are not spammed.
+- Dashboard statistics count distinct people, not detections.
+
+**More modules** (details in [Add-on features](#add-on-features)): notifications
+(sound, pop-up, email, SMS), attendance, recording, appearance search, exam mode,
+restricted areas, expired-visitor alerts, and violence and weapon detection
+(Activity Review).
+
+## Tech stack
+
+| Part | Technology |
+|---|---|
+| AI engine | Python 3.11, Flask (port 5001), OpenCV, PyTorch, ONNX Runtime GPU |
+| Models | InsightFace antelopev2, YOLOv8s + BoT-SORT, OSNet (torchreid), X3D-M (violence), YOLO11n (weapons), CLIP (appearance search) |
+| Dashboard | Node.js, Express, Socket.IO (port 3000) |
+| Database | MongoDB |
+
+```
+Webcam / CCTV (RTSP)
+   └─> camera_stream ─> camera_worker: person detection + tracking
+                          ─> face detection + ArcFace match ─> body Re-ID
+                          ─> presence events (entered / exit / ...)
+   └─> engine_api (Flask :5001) ─> dashboard (Express :3000, Socket.IO) ─> browser
+                                     └─> MongoDB (people, logs, unknowns, attendance)
+```
+
+Tested on Windows 11 with an NVIDIA RTX 3050 (8 GB), a USB webcam and a Dahua-based
+IP camera.
 
 ## First-time setup (new PC)
+
+Run all commands from this project folder.
 
 Install first:
 
@@ -37,12 +100,12 @@ After setup:
 
 ```powershell
 py -3.11 -m venv venv
-.env\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
 # insightface also installs the CPU-only onnxruntime, which overwrites the GPU
 # build in the same folder. Keep only the GPU build:
-.env\Scripts\python.exe -m pip uninstall -y onnxruntime onnxruntime-gpu
-.env\Scripts\python.exe -m pip install --no-deps onnxruntime-gpu==1.20.2
-.env\Scripts\python.exe scripts\download_models.py
+.\venv\Scripts\python.exe -m pip uninstall -y onnxruntime onnxruntime-gpu
+.\venv\Scripts\python.exe -m pip install --no-deps onnxruntime-gpu==1.20.2
+.\venv\Scripts\python.exe scripts\download_models.py
 copy .env.example .env
 copy dashboard\.env.example dashboard\.env
 cd dashboard; npm ci; cd ..
@@ -120,6 +183,9 @@ Earlier versions and removed legacy code are in the Git history.
 ## Camera performance
 
 - Each inference worker processes a capture sequence at most once.
+- AI analysis runs at most `AI_MAX_FPS=12` times per second per camera, which
+  leaves CPU free for the dashboard and the optional models. The video preview
+  is not limited by this.
 - Face checks are limited to once every `FACE_INFERENCE_INTERVAL=0.2` seconds
   per camera; person tracking continues between those checks. Confirmation still
   requires three matching observations using distinct source frames.
@@ -128,7 +194,7 @@ Earlier versions and removed legacy code are in the Git history.
   720p/1080p; it falls back to the default format if MJPEG capture fails.
 - Preview delivery runs independently, up to `PREVIEW_FPS=20`, preserving aspect
   ratio. It does not lower the resolution used by the recognition models.
-- Stale person overlays disappear after `OVERLAY_MAX_AGE=1.0` seconds, or on a
+- Stale person overlays disappear after `OVERLAY_MAX_AGE=1.5` seconds, or on a
   reconnect/deleted identity. Fresh video may continue while AI catches up.
 - Browser viewers share JPEGs; desktop windows reuse the same rendered previews.
 - One latest-result slot per camera prevents a backlog and camera starvation.
@@ -146,7 +212,7 @@ distant-person detection or increase false matches.
 
 ```powershell
 .\venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
-node --test tests/capture-camera.test.cjs tests/student-deletion.test.cjs tests/zone-editor.test.cjs tests/alert-notifier.test.cjs tests/attendance.test.cjs
+node --test tests/alert-notifier.test.cjs tests/attendance.test.cjs tests/capture-camera.test.cjs tests/detection-log.test.cjs tests/student-deletion.test.cjs tests/student-enrollment.test.cjs tests/zone-editor.test.cjs
 ```
 
 Use [the CCTV guide](docs/CCTV_RECOGNITION_GUIDE.md) and `evaluate_faces.py` for

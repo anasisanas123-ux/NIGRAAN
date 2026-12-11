@@ -26,16 +26,54 @@ def assess_quality(face, image, settings, enrollment=False):
     minimum = getattr(settings, 'FACE_ENROLL_MIN_SHARPNESS', 35) if enrollment else getattr(settings, 'FACE_MIN_SHARPNESS', 8)
     if not np.isfinite(sharpness) or sharpness < minimum:
         return rejected('severe_blur')
+    front_limit = getattr(settings, 'FACE_MAX_POSE', 45)
+    # Live matching may accept wider side views; enrollment never does.
+    pose_limit = front_limit if enrollment else max(front_limit, getattr(settings, 'FACE_MAX_MATCH_POSE', front_limit))
+    angle = 0.0
     pose = getattr(face, 'pose', None)
     if isinstance(pose, (list, tuple, np.ndarray)) and len(pose) >= 2:
-        if not np.isfinite(pose).all() or max(abs(float(pose[0])), abs(float(pose[1]))) > getattr(settings, 'FACE_MAX_POSE', 45):
+        if not np.isfinite(pose).all():
+            return rejected('pose')
+        angle = max(abs(float(pose[0])), abs(float(pose[1])))
+        if angle > pose_limit:
             return rejected('pose')
     soft = not enrollment and sharpness < getattr(settings, 'FACE_SOFT_SHARPNESS', 35)
+    side = not enrollment and angle > front_limit
     threshold = getattr(settings, 'RECOGNITION_THRESHOLD', .55)
+    margin = getattr(settings, 'FACE_MIN_MARGIN', .05)
     if soft:
         threshold = max(threshold, getattr(settings, 'FACE_SOFT_MATCH_THRESHOLD', .70))
-    return {'accepted':True, 'reason':'soft_requires_strong_match' if soft else 'clear',
-            'sharpness':sharpness, 'match_threshold':threshold, 'soft':soft}
+    if side:
+        threshold = max(threshold, getattr(settings, 'FACE_SIDE_MATCH_THRESHOLD', .65))
+        margin = max(margin, getattr(settings, 'FACE_SIDE_MIN_MARGIN', .08))
+    reason = ('soft_requires_strong_match' if soft else
+              'side_view_requires_strong_match' if side else 'clear')
+    return {'accepted':True, 'reason':reason, 'sharpness':sharpness, 'match_threshold':threshold,
+            'soft':soft, 'side':side, 'angle':angle, 'min_margin':margin}
+
+
+def good_enough_for_new_identity(face_crop, angle, settings):
+    """Whether a face may create a NEW unknown ID.
+
+    Matching tolerates dim or turned faces, but a new identity is only made
+    from a face good enough to enroll someone: large, sharp, mostly frontal
+    and reasonably lit. A backlit silhouette (face in shadow in front of a
+    window) passed the matching brightness minimum of 25, yet scored only
+    0.37 against the enrolled person it was, and created false unknown IDs.
+    """
+    if face_crop is None or getattr(face_crop, 'size', 0) == 0:
+        return False
+    height, width = face_crop.shape[:2]
+    if min(height, width) < getattr(settings, 'FACE_ENROLL_MIN_SIZE', 80):
+        return False
+    if angle is None or angle > getattr(settings, 'FACE_MAX_POSE', 45):
+        return False
+    gray = cv2.cvtColor(face_crop, cv2.COLOR_BGR2GRAY) if face_crop.ndim == 3 else face_crop
+    light = float(gray.mean())
+    if not getattr(settings, 'FACE_NEW_ID_MIN_BRIGHTNESS', 50) <= light <= getattr(settings, 'FACE_MAX_BRIGHTNESS', 235):
+        return False
+    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return np.isfinite(sharpness) and sharpness >= getattr(settings, 'FACE_ENROLL_MIN_SHARPNESS', 35)
 
 
 def quality(face, image, settings, enrollment=False):

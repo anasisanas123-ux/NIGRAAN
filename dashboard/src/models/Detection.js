@@ -41,10 +41,13 @@ const detectionSchema = new mongoose.Schema({
       'reidentified',
       'camera_transition',
       'reappeared',
+      'exited',
     ],
   },
 
   previous_camera: { type: String, default: null },
+  // For 'exited' events: how long the person was on this camera.
+  duration_seconds: { type: Number, default: null },
 
   timestamp: { type: Date, default: Date.now },
   snapshot_path: { type: String, default: null },

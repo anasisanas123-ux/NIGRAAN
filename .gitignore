@@ -55,3 +55,6 @@ data/exams/
 data/visitor_watchlist/
 data/models/clip/
 data/restricted_log/
+
+# Camera test frames (contain people)
+/test_frame.jpg

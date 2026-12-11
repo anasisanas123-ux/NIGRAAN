@@ -1,16 +1,20 @@
 """Per-camera tracking and identity decisions; models are injected explicitly."""
 
+import os
 import time
 import threading
+from datetime import datetime, timezone
 import requests
 import cv2
 import config
 from python_engine.camera_stream import CameraStream
 from python_engine.identity_cache import (
     contested_track_keys,
+    face_contradicts_identity,
     invalidate_inactive,
     is_rejected_weak_detection,
     needs_face_check,
+    update_novel_face,
     update_pending_hold,
 )
 from python_engine.gait_pose import GaitPoseExtractor
@@ -31,6 +35,7 @@ from python_engine.runtime_settings import (
     SAME_CAM_CONTINUITY_MIN_AREA_RATIO,
 )
 from python_engine.preview import CameraPreview
+from python_engine.face_quality import good_enough_for_new_identity
 from python_engine.frame_buffer import RollingRate
 from python_engine.engine_api import (
     update_analysis,
@@ -51,8 +56,7 @@ def camera_worker(cam_id, source, result_queue, context):
     reid = context.reid
     anonymous_face_reid = context.anonymous_face_reid
     annotator = context.annotator
-    global_logged_students = context.global_logged_students
-    global_logged_unknowns = context.global_logged_unknowns
+    presence = context.presence
     log_lock = context.log_lock
     cross_cam_fired = context.cross_cam_fired
     cross_cam_lock = context.cross_cam_lock
@@ -187,6 +191,7 @@ def camera_worker(cam_id, source, result_queue, context):
     last_sequence = 0
     dropped_frames = 0
     exam_paused = False
+    last_ai_started = 0.0
 
     # Current physical camera session.
     camera_generation = packet.generation
@@ -268,6 +273,115 @@ def camera_worker(cam_id, source, result_queue, context):
     pending_identity_holds = {}
     # Matches the FaceEvidence window: a longer gap restarts confirmation.
     IDENTITY_PENDING_HOLD = 2.0
+
+    # New unknown ID from the face: below this score against every enrolled
+    # person and every existing unknown face (measured: different children
+    # scored at most 0.33 against the enrolled person and under 0.30 against
+    # other unknown IDs; one child against their own samples, 0.78-0.85),
+    # on this many face checks of the same track within the window.
+    novel_face_counts = {}
+    # A track whose face scores below this against its own UNK's stored faces
+    # on consecutive checks has been moved onto someone else (same child:
+    # 0.78-0.85; different children: up to 0.50).
+    unk_face_contradictions = {}
+    UNK_FACE_CONTRADICT_SCORE = 0.50
+    UNK_FACE_CONTRADICT_CHECKS = 2
+    # Tracks with a face seen this recently are never hidden as weak boxes.
+    face_seen_at = {}
+    FACE_KEEPS_BOX_VISIBLE = 10.0
+    NEW_FACE_MAX_SCORE = 0.40
+    # No face-based new ID while the body matches an UNK seen on this camera
+    # within the window (one person whose face is briefly occluded).
+    NEW_FACE_BODY_SAME_SCORE = 0.80
+    # The faces counted toward a new ID must match each other this well
+    # (same person's own samples today: 0.53-0.95).
+    NEW_FACE_SELF_CONSISTENCY = 0.50
+    NEW_FACE_BODY_SAME_WINDOW = 120.0
+    NEW_FACE_CONFIRMATIONS = 3
+    NEW_FACE_WINDOW = 3.0
+
+    def log_sighting(rec, tid, now):
+        """Refresh presence for a visible person and log their arrival.
+
+        Called for every frame where the person is visible, including frames
+        that reuse a cached identity; otherwise a seated person would be
+        logged as leaving after EVENT_REENTRY_GAP seconds.
+        """
+        # =================================================
+        # LOGGING
+        # =================================================
+        log_uid = rec.get("student_id") or rec.get("global_id")
+
+        # =================================================
+        # KNOWN PERSON LOGGING
+        # One entry per arrival; leaving is logged by the
+        # presence sweep after this loop.
+        # =================================================
+        if rec.get("is_known") and log_uid:
+            # A stray UNK on this same track was this person.
+            presence.forget_unknown_on_track(cam_id, tid, log_uid)
+            arrival = presence.observe(log_uid, cam_id, now, known=True, track=tid)
+            if arrival:
+                payload = {
+                    "camera_id": cam_id,
+                    "person_id": rec.get("student_id"),
+                    "global_person_id": rec.get("student_id"),
+                    "student_id": rec.get("student_id"),
+                    "student_name": rec.get("name", "Unknown"),
+                    "person_name": rec.get("name", "Unknown"),
+                    "role": rec.get("role", "student"),
+                    "is_known": True,
+                    "confidence": round(rec.get("confidence", 0), 4),
+                    "reid_confidence": 0.0,
+                    "tracker_id": str(tid),
+                    "local_tracker_id": str(tid),
+                    "event_type": arrival["event_type"],
+                    "previous_camera": arrival["previous_camera"],
+                    "snapshot_path": None,
+                }
+                print(f"[LOG KNOWN] {log_uid} {arrival['event_type']} camera={cam_id} track={tid}")
+                threading.Thread(target=post_detection, args=(payload,), daemon=True).start()
+
+        # =================================================
+        # UNKNOWN PERSON LOGGING
+        # =================================================
+        #
+        # IMPORTANT:
+        # NO FACE REQUIREMENT.
+        #
+        # Unknown body Re-ID must work when face is not
+        # visible.
+        # =================================================
+        elif not rec.get("is_known") and log_uid:
+            arrival = presence.observe(log_uid, cam_id, now, known=False, track=tid)
+            if arrival:
+                snap_path = None
+                try:
+                    snap_path = reid.get_snapshot_path(log_uid)
+                except Exception:
+                    pass
+                payload = {
+                    "camera_id": cam_id,
+                    "person_id": log_uid,
+                    "global_person_id": log_uid,
+                    "student_id": None,
+                    "student_name": log_uid,
+                    "person_name": log_uid,
+                    "role": "unknown",
+                    "is_known": False,
+                    "confidence": 0.0,
+                    "reid_confidence": round(rec.get("reid_confidence", 0.0), 4),
+                    # Local DeepSORT ID
+                    "tracker_id": str(tid),
+                    "local_tracker_id": str(tid),
+                    "event_type": arrival["event_type"],
+                    "previous_camera": arrival["previous_camera"],
+                    "snapshot_path": snap_path,
+                }
+                print(f"[LOG UNKNOWN] {log_uid} {arrival['event_type']} camera={cam_id} track={tid}")
+                threading.Thread(target=post_detection, args=(payload,), daemon=True).start()
+
+
 
     # Overlap (intersection over the smaller box) at which a named track may
     # have been swapped with another person by the tracker.
@@ -625,6 +739,15 @@ def camera_worker(cam_id, source, result_queue, context):
         # ====================================================
         if frame_count % max(1, config.FRAME_SKIP) != 0:
             continue
+        # Cap the AI rate. Faces are checked at most every
+        # FACE_INFERENCE_INTERVAL anyway; running person detection and body
+        # matching on every frame of two cameras used all four CPU cores even
+        # with nobody in view, leaving too little for when people arrive.
+        # The preview keeps its own frame rate.
+        ai_max_fps = float(getattr(config, "AI_MAX_FPS", 0) or 0)
+        if ai_max_fps > 0 and time.monotonic() - last_ai_started < 1.0 / ai_max_fps:
+            continue
+        last_ai_started = time.monotonic()
         frame_bgr = frame
         stage_started = time.perf_counter()
         body_dets = body_detector.detect(frame_bgr, cam_id=cam_id, color_order="bgr")
@@ -934,6 +1057,7 @@ def camera_worker(cam_id, source, result_queue, context):
                         "confidence": fd["confidence"],
                         "body_confidence": bd.get("confidence", 0.0),
                         "face_crop": fd.get("face_crop"),
+                        "face_angle": fd.get("face_angle"),
                         "face_embedding": fd.get("embedding"),
                         "body_crop": bd.get("body_crop"),
                         "tracker_id": tid,
@@ -995,6 +1119,7 @@ def camera_worker(cam_id, source, result_queue, context):
             # ALREADY-CACHED KNOWN PERSON
             # =================================================
             if det.get("_cached"):
+                log_sighting(det, tid, now)
                 results.append(det)
                 continue
 
@@ -1004,6 +1129,33 @@ def camera_worker(cam_id, source, result_queue, context):
             if det["is_known"]:
                 pending_unknown_time.pop(tracker_key, None)
                 confirmed_unknown_ids.pop(tracker_key, None)
+                # =============================================
+                # RETIRE THE OLD UNK OF A NEWLY ENROLLED PERSON
+                # Someone seen as UNK-018 and later enrolled must
+                # not be logged as UNK-018 again on a poor frame.
+                # A face confirmed as this enrolled person that
+                # also clearly matches an UNK's stored faces
+                # means that UNK was this person.
+                # =============================================
+                if det.get("face_confirmed") and det.get("face_embedding") is not None:
+                    old_id, old_score, _ = anonymous_face_reid.match(det["face_embedding"])
+                    if old_id is not None:
+                        backup = os.path.join(
+                            config.DATA_DIR, "unknown_merge_backups",
+                            f"retired_{old_id}_is_{det['student_id']}_{time.strftime('%Y%m%d_%H%M%S')}",
+                        )
+                        # Face and body files share a name: separate folders.
+                        anonymous_face_reid.retire(old_id, os.path.join(backup, "faces"))
+                        reid.retire_identity(old_id, os.path.join(backup, "body"))
+                        presence.forget_identity(old_id)
+                        for key, entry in list(confirmed_unknown_ids.items()):
+                            if entry.get("global_id") == old_id:
+                                confirmed_unknown_ids.pop(key, None)
+                                locked_ids.pop(key, None)
+                        print(
+                            f"[UNK RETIRED] {old_id} is enrolled {det['student_id']} "
+                            f"(face {old_score:.3f}); backup in {backup}"
+                        )
                 previous_face_time = confirmed_ids.get(tracker_key, {}).get("face_time", 0.0)
                 confirmed_ids[tracker_key] = {
                     "student_id": det["student_id"],
@@ -1111,6 +1263,38 @@ def camera_worker(cam_id, source, result_queue, context):
                 global_id = None
                 reid_score = 0.0
                 reid_cameras = [cam_id]
+                if face_embedding is not None:
+                    face_seen_at[tracker_key] = now
+
+                # =============================================
+                # FACE CONTRADICTS THE TRACK'S UNKNOWN ID
+                #
+                # The tracker can move a box onto another
+                # person when people sit close together; the
+                # cached UNK would then follow the wrong
+                # person. If the face no longer matches that
+                # UNK's stored faces, drop the binding so the
+                # person is resolved again from their face.
+                # =============================================
+                if skip_reid and face_embedding is not None:
+                    held_id = cached_unk["global_id"]
+                    own_score = anonymous_face_reid.similarity(held_id, face_embedding)
+                    if face_contradicts_identity(
+                        unk_face_contradictions,
+                        tracker_key,
+                        own_score,
+                        UNK_FACE_CONTRADICT_SCORE,
+                        UNK_FACE_CONTRADICT_CHECKS,
+                    ):
+                        print(
+                            f"[UNK RELEASED] {tracker_key} released {held_id}: "
+                            f"face does not match it (score={own_score:.3f})"
+                        )
+                        confirmed_unknown_ids.pop(tracker_key, None)
+                        locked_ids.pop(tracker_key, None)
+                        reid.release_track(tracker_key)
+                        cached_unk = None
+                        skip_reid = False
 
                 # =============================================
                 # USE RECENT CONFIRMED UNKNOWN CACHE
@@ -1231,6 +1415,8 @@ def camera_worker(cam_id, source, result_queue, context):
                         body_height_ratio = 1.0
                     near_face_hold_active = False
                     near_face_hold_candidate = None
+                    # Best match of this face against existing unknown faces.
+                    unknown_face_best = None
 
                     # Existing hold can survive a brief
                     # missed-face frame.
@@ -1354,6 +1540,7 @@ def camera_worker(cam_id, source, result_queue, context):
                             (raw_face_id, raw_face_score, raw_face_margin) = (
                                 anonymous_face_reid.best_candidate(face_embedding)
                             )
+                            unknown_face_best = float(raw_face_score or 0.0)
 
                             # =================================
                             # STRICT MATCH WON
@@ -1552,6 +1739,69 @@ def camera_worker(cam_id, source, result_queue, context):
                             )
 
                     # =========================================
+                    # NEW UNKNOWN FROM A CLEAR, UNMATCHED FACE
+                    #
+                    # Body appearance cannot separate people in
+                    # similar clothes, so the body path may stay
+                    # ambiguous between old IDs forever. A clear
+                    # face that matches no enrolled person and no
+                    # existing unknown face, on the same track for
+                    # several checks, is a new person.
+                    # =========================================
+                    if (
+                        global_id is None
+                        and not far_person
+                        and face_embedding is not None
+                        and unknown_face_best is not None
+                        and emb_valid(body_emb)
+                        and good_enough_for_new_identity(
+                            det.get("face_crop"), det.get("face_angle"), config
+                        )
+                    ):
+                        novel = update_novel_face(
+                            novel_face_counts,
+                            tracker_key,
+                            enrolled_score=float(det.get("confidence", 0.0) or 0.0),
+                            unknown_score=unknown_face_best,
+                            now=now,
+                            max_score=NEW_FACE_MAX_SCORE,
+                            required=NEW_FACE_CONFIRMATIONS,
+                            window=NEW_FACE_WINDOW,
+                            embedding=face_embedding,
+                            min_consistency=NEW_FACE_SELF_CONSISTENCY,
+                        )
+                        if novel:
+                            # Same body as someone seen here moments ago: one
+                            # person whose face is briefly unclear (hand over
+                            # face), not a new person. Children in similar
+                            # clothes matched each other's bodies at about 0.5.
+                            same_body = reid.recent_body_match(
+                                body_emb, cam_id, now,
+                                NEW_FACE_BODY_SAME_SCORE, NEW_FACE_BODY_SAME_WINDOW,
+                            )
+                            if same_body is not None:
+                                print(f"[FACE NEW SKIPPED] {tracker_key}: body matches "
+                                      f"{same_body} seen here moments ago")
+                                novel = False
+                        if novel:
+                            snap = (
+                                cv2.cvtColor(body_crop, cv2.COLOR_RGB2BGR)
+                                if body_crop is not None
+                                else None
+                            )
+                            global_id = reid.create_from_face(
+                                tracker_key,
+                                cam_id,
+                                body_emb,
+                                bbox=det.get("body_bbox") or det.get("bbox"),
+                                frame=snap,
+                            )
+                            if global_id is not None:
+                                reid_score = 0.0
+                                cams = reid.get_cameras_for(global_id)
+                                reid_cameras = list(cams) if cams else [cam_id]
+
+                    # =========================================
                     # FALL BACK TO OSNET / BODY RE-ID
                     #
                     # Only run body identity creation if
@@ -1669,7 +1919,11 @@ def camera_worker(cam_id, source, result_queue, context):
                 # gate was rejected above; do not publish it as a
                 # person box. Tracking state is unchanged.
                 # =============================================
-                if is_rejected_weak_detection(
+                # A low-confidence box is still a person if a face was
+                # seen on this track recently (people sitting close
+                # together or partly hidden); furniture never has one.
+                face_recent = now - face_seen_at.get(tracker_key, -1e9) <= FACE_KEEPS_BOX_VISIBLE
+                if not face_recent and is_rejected_weak_detection(
                     global_id, face_embedding, body_confidence, NEW_UNK_MIN_BODY_CONF
                 ):
                     continue
@@ -1721,93 +1975,48 @@ def camera_worker(cam_id, source, result_queue, context):
                             target=send_cross_camera, args=(global_id, reid_cameras), daemon=True
                         ).start()
 
-            # =================================================
-            # LOGGING
-            # =================================================
-            log_uid = rec.get("student_id") or rec.get("global_id")
-
-            # =================================================
-            # KNOWN PERSON LOGGING
-            # =================================================
-            if rec["is_known"] and log_uid:
-                log_key = (str(log_uid), str(cam_id))
-                with log_lock:
-                    should_log = log_key not in global_logged_students
-                    if should_log:
-                        global_logged_students.add(log_key)
-                    seen_on_other_camera = any(
-                        identity == str(log_uid) and camera != str(cam_id)
-                        for identity, camera in global_logged_students
-                    )
-                if should_log:
-                    payload = {
-                        "camera_id": cam_id,
-                        "person_id": rec.get("student_id"),
-                        "global_person_id": rec.get("student_id"),
-                        "student_id": rec.get("student_id"),
-                        "student_name": rec.get("name", "Unknown"),
-                        "person_name": rec.get("name", "Unknown"),
-                        "role": rec.get("role", "student"),
-                        "is_known": True,
-                        "confidence": round(rec.get("confidence", 0), 4),
-                        "reid_confidence": 0.0,
-                        "tracker_id": str(tid),
-                        "local_tracker_id": str(tid),
-                        "event_type": "camera_transition" if seen_on_other_camera else "entered",
-                        "snapshot_path": None,
-                    }
-                    threading.Thread(target=post_detection, args=(payload,), daemon=True).start()
-
-            # =================================================
-            # UNKNOWN PERSON LOGGING
-            # =================================================
-            #
-            # IMPORTANT:
-            # NO FACE REQUIREMENT.
-            #
-            # Unknown body Re-ID must work when face is not
-            # visible.
-            # =================================================
-            elif not rec["is_known"] and log_uid:
-                log_key = (str(log_uid), str(cam_id))
-                with log_lock:
-                    should_log = log_key not in global_logged_unknowns
-                    if should_log:
-                        global_logged_unknowns.add(log_key)
-                    seen_on_other_camera = any(
-                        identity == str(log_uid) and camera != str(cam_id)
-                        for identity, camera in global_logged_unknowns
-                    )
-                if should_log:
-                    snap_path = None
-                    try:
-                        snap_path = reid.get_snapshot_path(log_uid)
-                    except Exception:
-                        pass
-                    payload = {
-                        "camera_id": cam_id,
-                        "person_id": log_uid,
-                        "global_person_id": log_uid,
-                        "student_id": None,
-                        "student_name": log_uid,
-                        "person_name": log_uid,
-                        "role": "unknown",
-                        "is_known": False,
-                        "confidence": 0.0,
-                        "reid_confidence": round(rec.get("reid_confidence", 0.0), 4),
-                        # Local DeepSORT ID
-                        "tracker_id": str(tid),
-                        "local_tracker_id": str(tid),
-                        "event_type": "camera_transition" if seen_on_other_camera else "first_seen",
-                        "snapshot_path": snap_path,
-                    }
-                    print(f"[LOG UNKNOWN] " f"{log_uid} " f"camera={cam_id} " f"track={tid}")
-                    threading.Thread(target=post_detection, args=(payload,), daemon=True).start()
+            log_sighting(rec, tid, now)
 
             # =================================================
             # APPEND RESULT
             # =================================================
             results.append(rec)
+
+        # ====================================================
+        # EXIT EVENTS
+        # People on this camera not seen for EVENT_REENTRY_GAP
+        # seconds have left; log when and how long they stayed.
+        # ====================================================
+        # Per-track face memory: keep it bounded on long runs.
+        if len(face_seen_at) > 300:
+            for key, seen in list(face_seen_at.items()):
+                if now - seen > 60:
+                    face_seen_at.pop(key, None)
+                    unk_face_contradictions.pop(key, None)
+        for gone in presence.sweep(cam_id, now):
+            identity = gone["identity"]
+            if not gone["known"]:
+                identity = getattr(reid, "resolve", lambda value: value)(identity)
+            name = recognizer.known_names.get(identity, identity) if gone["known"] else identity
+            payload = {
+                "camera_id": cam_id,
+                "person_id": identity,
+                "global_person_id": identity,
+                "student_id": identity if gone["known"] else None,
+                "student_name": name,
+                "person_name": name,
+                "role": recognizer.known_roles.get(identity, "student") if gone["known"] else "unknown",
+                "is_known": gone["known"],
+                "confidence": 0.0,
+                "tracker_id": gone["track"],
+                "local_tracker_id": gone["track"],
+                "event_type": "exited",
+                "duration_seconds": round(gone["duration"], 1),
+                # When they were last seen, not when the gap ran out.
+                "timestamp": datetime.fromtimestamp(gone["left"], timezone.utc).isoformat(),
+            }
+            print(f"[LOG EXIT] {identity} camera={cam_id} stayed={gone['duration']:.0f}s")
+            threading.Thread(target=post_detection, args=(payload,), daemon=True).start()
 
         # ====================================================
         # FINAL PER-FRAME IDENTITY DEDUP

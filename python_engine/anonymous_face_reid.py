@@ -3,6 +3,8 @@ import threading
 
 import numpy as np
 
+from python_engine.runtime_helpers import save_npy_atomic
+
 
 class AnonymousFaceReID:
     """
@@ -19,9 +21,15 @@ class AnonymousFaceReID:
     def __init__(
         self,
         gallery_dir=None,
-        match_threshold=0.60,
+        # Measured 2026-12-04 on siblings at the webcam: different children
+        # scored up to 0.50 against each other (0.57 against an already-mixed
+        # gallery); the same child scored 0.78-0.85 against their own samples.
+        match_threshold=0.66,
         margin_threshold=0.08,
-        max_embeddings=20
+        max_embeddings=20,
+        # A face joins an UNK's samples only if it closely matches the samples
+        # already there, so one wrong link cannot mix two people's faces.
+        add_min_similarity=0.70,
     ):
 
         if gallery_dir is None:
@@ -58,6 +66,7 @@ class AnonymousFaceReID:
         self.max_embeddings = int(
             max_embeddings
         )
+        self.add_min_similarity = float(add_min_similarity)
 
         self.lock = threading.RLock()
 
@@ -244,17 +253,26 @@ class AnonymousFaceReID:
             np.float32
         )
 
-        np.save(
-            self._identity_path(
-                global_id
-            ),
-            arr
-        )
+        # Atomic: a direct np.save left UNK-015's file zeroed when the engine
+        # was stopped mid-write, losing that person's stored faces.
+        save_npy_atomic(self._identity_path(global_id), arr)
 
 
     # =========================================================
     # ADD FACE TO GLOBAL UNK ID
     # =========================================================
+
+    def similarity(self, global_id, embedding):
+        """Best similarity of a face to one UNK's stored faces, or None if it
+        has no stored faces (an ID created from the body only)."""
+        emb = self._normalize(embedding)
+        if emb is None:
+            return None
+        with self.lock:
+            samples = list(self.gallery.get(global_id) or [])
+        if not samples:
+            return None
+        return max(float(np.dot(emb, sample)) for sample in samples)
 
     def add(
         self,
@@ -305,6 +323,15 @@ class AnonymousFaceReID:
                 if best_existing >= 0.995:
 
                     return True
+
+                if best_existing < self.add_min_similarity:
+
+                    print(
+                        f"[ANON FACE ADD SKIPPED] {global_id} "
+                        f"best={best_existing:.3f} < {self.add_min_similarity:.2f}"
+                    )
+
+                    return False
 
             samples.append(
                 emb.copy()
@@ -644,6 +671,22 @@ class AnonymousFaceReID:
     # =========================================================
     # MERGE (duplicate UNK IDs of one person)
     # =========================================================
+
+    def retire(self, global_id, backup_dir):
+        """Stop matching an UNK that turned out to be an enrolled person.
+        Its face file is moved to backup_dir. Returns True if it existed."""
+        import os
+        with self.lock:
+            if self.gallery.pop(global_id, None) is None:
+                return False
+            path = self._identity_path(global_id)
+            try:
+                if path.exists():
+                    os.makedirs(backup_dir, exist_ok=True)
+                    os.replace(str(path), os.path.join(backup_dir, path.name))
+            except Exception as error:
+                print(f"[ANON FACE RETIRE ERROR] {global_id}: {error}")
+            return True
 
     def merge(self, keep_id, drop_id):
         """Move drop_id's face samples into keep_id and delete drop_id."""

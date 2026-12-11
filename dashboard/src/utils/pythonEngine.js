@@ -37,6 +37,7 @@ function requestEngine(method, endpoint, payload) {
 }
 
 exports.enrollIdentity = (payload) => requestEngine('POST', '/enroll', payload);
+exports.enrollFromFolder = (payload) => requestEngine('POST', '/enroll-folder', payload);
 exports.rebuildEmbeddings = () => requestEngine('POST', '/rebuild-embeddings', {});
 // reason: "checked out" or "expired"; a removed visitor goes on the watch list.
 exports.removeIdentity = (identityId, reason) => requestEngine('DELETE',

@@ -174,6 +174,20 @@ exports.ingestDetection = async (req, res) => {
       body.event_type ||
       'detected';
 
+    // Exit events carry the time the person was last seen, which is earlier
+    // than when the engine decided they had left. Accept it only if it is a
+    // recent past time, otherwise use the receive time.
+    let eventTime = new Date();
+    if (body.timestamp) {
+      const reported = new Date(body.timestamp);
+      const age = Date.now() - reported.getTime();
+      if (Number.isFinite(age) && age >= -5000 && age <= 24 * 3600 * 1000) eventTime = reported;
+    }
+    const durationSeconds =
+      Number.isFinite(Number(body.duration_seconds)) && Number(body.duration_seconds) >= 0
+        ? Number(body.duration_seconds)
+        : null;
+
 
     // --------------------------------------------------------
     // Safety duplicate check
@@ -284,6 +298,12 @@ exports.ingestDetection = async (req, res) => {
         previous_camera:
           body.previous_camera || null,
 
+        duration_seconds:
+          durationSeconds,
+
+        timestamp:
+          eventTime,
+
 
         snapshot_path:
           body.snapshot_path || null,
@@ -309,9 +329,10 @@ exports.ingestDetection = async (req, res) => {
 
     // ========================================================
     // UPDATE GLOBAL UNKNOWN RECORD
+    // A leaving event is not another sighting of the person.
     // ========================================================
 
-    if (!isKnown && globalPersonId) {
+    if (!isKnown && globalPersonId && eventType !== 'exited') {
 
       const localTrackKey =
         localTrackerId
@@ -424,114 +445,31 @@ exports.ingestDetection = async (req, res) => {
 
 exports.getStats = async (req, res) => {
   try {
-
     const today = new Date();
-
-    today.setHours(
-      0,
-      0,
-      0,
-      0
-    );
-
-
-    const [
-
-      totalToday,
-
-      knownToday,
-
-      unknownToday,
-
-      totalUnknowns,
-
-      visitorsToday,
-
-    ] = await Promise.all([
-
-
-      Detection.countDocuments({
-
-        timestamp: {
-          $gte: today,
-        },
-
-      }),
-
-
-      Detection.countDocuments({
-
-        timestamp: {
-          $gte: today,
-        },
-
-        is_known: true,
-
-      }),
-
-
-      Detection.countDocuments({
-
-        timestamp: {
-          $gte: today,
-        },
-
-        is_known: false,
-
-      }),
-
-
-      Unknown.countDocuments({
-
-        is_resolved: false,
-
-      }),
-
-
-      Detection.countDocuments({
-
-        timestamp: {
-          $gte: today,
-        },
-
-        role: 'visitor',
-
-      }),
-
+    today.setHours(0, 0, 0, 0);
+    const since = { timestamp: { $gte: today } };
+    // Count different people seen today, not log records: one person who
+    // arrives and leaves several times is still one person.
+    const people = filter => Detection.distinct('global_person_id', { ...since, ...filter })
+      .then(ids => ids.filter(Boolean).length);
+    const [knownToday, unknownToday, totalUnknowns, visitorsToday] = await Promise.all([
+      people({ is_known: true }),
+      people({ is_known: false }),
+      Unknown.countDocuments({ is_resolved: false }),
+      people({ role: 'visitor' }),
     ]);
-
-
     res.json({
-
       success: true,
-
       data: {
-
-        totalToday,
-
+        totalToday: knownToday + unknownToday,
         knownToday,
-
         unknownToday,
-
         totalUnknowns,
-
         visitorsToday,
-
       },
-
     });
-
-
   } catch (err) {
-
-    res.status(500).json({
-
-      success: false,
-
-      error: err.message,
-
-    });
-
+    res.status(500).json({ success: false, error: err.message });
   }
 };
 

@@ -7,6 +7,7 @@ import threading
 import numpy as np
 
 import config
+from python_engine.runtime_helpers import save_npy_atomic
 
 
 class ReIDManager:
@@ -48,6 +49,10 @@ class ReIDManager:
         # NEW PERSON SETTINGS
         # =====================================================
         self.new_id_frames = max(getattr(config, "REID_NEW_ID_FRAMES", 8), 8)
+        # A body-only new ID also needs the track to have been in view this
+        # long, so an enrolled person can show their face first (at the capped
+        # AI rate, 8 frames is only about one second).
+        self.new_id_min_seconds = float(getattr(config, "REID_NEW_ID_MIN_SECONDS", 6.0))
         self.new_person_threshold = getattr(config, "REID_NEW_PERSON_THRESHOLD", 0.50)
 
         # =====================================================
@@ -309,7 +314,7 @@ class ReIDManager:
         embeddings = identity.get("embeddings", [])
         if not embeddings:
             return
-        np.save(self._embedding_file(global_id), np.stack(embeddings).astype(np.float32))
+        save_npy_atomic(self._embedding_file(global_id), np.stack(embeddings).astype(np.float32))
 
     def _save_metadata(self):
         metadata = {}
@@ -473,6 +478,9 @@ class ReIDManager:
     # =========================================================
     # CREATE NEW ID
     # =========================================================
+
+    def _in_view_long_enough(self, state, now):
+        return now - float(state.get("first_seen", now)) >= self.new_id_min_seconds
 
     def _create_identity(self, embedding, camera_id, frame=None, initial_embeddings=None):
         global_id = f"UNK-" f"{self.next_global_id:03d}"
@@ -775,6 +783,42 @@ class ReIDManager:
     # BIND LOCAL TRACK TO GLOBAL ID FROM FACE EVIDENCE
     # =========================================================
 
+    def release_track(self, track_key):
+        """Forget which UNK a track was bound to (for example after the
+        tracker moved the box onto a different person), so it is resolved
+        again from fresh evidence. The identity itself is kept."""
+        with self.lock:
+            state = self.track_states.get(track_key)
+            if state is None:
+                return False
+            state["global_id"] = None
+            self._reset_candidate(state)
+            self._reset_handoff(state)
+            state["samples"] = []
+            state["new_count"] = 0
+            return True
+
+    def create_from_face(self, track_key, camera_id, body_embedding, bbox=None, frame=None):
+        """Create a new UNK for a track whose clear face matches nobody known.
+
+        Body appearance cannot separate people in similar clothes (for example
+        siblings in the same dress), so the body path can stay "ambiguous"
+        between old IDs indefinitely. A face that matches no enrolled person
+        and no existing unknown face is stronger evidence of a new person.
+        Returns the track's ID, or None if the body embedding is unusable.
+        """
+        body_embedding = self._normalize(body_embedding)
+        if body_embedding is None:
+            return None
+        with self.lock:
+            state = self.track_states.get(track_key)
+            if state and state.get("global_id"):
+                return self.resolve(state["global_id"])
+            global_id = self._create_identity(body_embedding, camera_id, frame=frame)
+            print(f"[REID FACE NEW] {track_key} -> {global_id}")
+        self.bind_track_identity(track_key, global_id, camera_id, body_embedding, bbox)
+        return global_id
+
     def bind_track_identity(self, track_key, global_id, camera_id, body_embedding=None, bbox=None):
         """
         Bind a local BoT-SORT track to an existing unknown
@@ -844,6 +888,31 @@ class ReIDManager:
             print(f"[REID FACE BIND] " f"{track_key} " f"-> {global_id} " f"camera={camera_id}")
             return True
 
+    def retire_identity(self, global_id, backup_dir):
+        """Remove an UNK that turned out to be an enrolled person.
+
+        Its body samples are moved to backup_dir (nothing is deleted), and any
+        track still bound to it is released, so the enrolled person is never
+        logged under the old unknown ID again. Returns True if it existed.
+        """
+        with self.lock:
+            global_id = self.resolve(global_id)
+            if self.unknown_gallery.pop(global_id, None) is None:
+                return False
+            for state in self.track_states.values():
+                for field in ("global_id", "candidate_id", "handoff_id"):
+                    if state.get(field) == global_id:
+                        state[field] = None
+            path = self._embedding_file(global_id)
+            try:
+                if os.path.exists(path):
+                    os.makedirs(backup_dir, exist_ok=True)
+                    os.replace(path, os.path.join(backup_dir, os.path.basename(path)))
+                self._save_metadata()
+            except Exception as error:
+                print(f"[REID RETIRE SAVE ERROR] {global_id}: {error}")
+            return True
+
     # =========================================================
     # DUPLICATE IDENTITY MERGE
     #
@@ -885,6 +954,18 @@ class ReIDManager:
             if camera_id not in identity.get("cameras", set()):
                 return (None, best_score, margin)
             return (best_id, best_score, margin)
+
+    def recent_body_match(self, embedding, camera_id, now, min_score, window):
+        """An UNK seen on this camera within `window` seconds whose body
+        strongly matches (>= min_score), or None. Used to stop one person
+        whose face is briefly unclear (hand over face, turning) from being
+        given a second ID while their body is plainly the same."""
+        best_id, best_score, _ = self.body_evidence(embedding, camera_id)
+        if best_id is None or best_score < min_score:
+            return None
+        with self.lock:
+            last_seen = float(self.unknown_gallery.get(best_id, {}).get("last_seen", 0.0))
+        return best_id if now - last_seen <= window else None
 
     def _active_elsewhere(self, global_id, except_track, now, window=2.0):
         return any(
@@ -1087,7 +1168,7 @@ class ReIDManager:
             if not self.unknown_gallery:
                 state["new_count"] += 1
                 first_required = min(self.new_id_frames, 5)
-                if state["new_count"] < first_required:
+                if state["new_count"] < first_required or not self._in_view_long_enough(state, now):
                     return (None, 0.0)
                 new_id = self._create_identity(
                     embedding=track_embedding,
@@ -1211,7 +1292,7 @@ class ReIDManager:
                         f"/"
                         f"{self.new_id_frames}"
                     )
-                    if state["new_count"] < self.new_id_frames:
+                    if state["new_count"] < self.new_id_frames or not self._in_view_long_enough(state, now):
                         return (None, best_score)
                     new_id = self._create_identity(
                         embedding=track_embedding,

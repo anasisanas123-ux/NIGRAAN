@@ -106,15 +106,16 @@ None of these change face recognition, Re-ID or tracking.
 | `python_engine/engine_api.py` | Dashboard APIs, shared JPEG encoding and health |
 | `dashboard/` | Express app and browser UI |
 | `tests/` | Automated offline regressions |
-| `scripts/` | Setup, restart and organization utilities |
-| `docs/` | Setup, recognition, behavior and evaluation guides |
-| `archive/` | Historical patches, manual checks and pre-refactor source snapshots |
+| `scripts/` | Setup, model download, restart and diagnostic utilities |
+| `docs/` | Setup, recognition, behavior and evaluation guides; `docs/report/` has the project reference and viva guide PDFs |
+| `models/` | OSNet Re-ID weights (downloaded by setup) |
 | `data/` | Persistent galleries, enrollment images, local models and logs |
 
-The remaining root enrollment/evaluation/download commands are retained for
-compatibility. Historical patch programs are archived rather than deleted;
-they target old source layouts and should not be run against the current code.
-Unrelated folders have not been removed.
+Root tools: `enroll_from_cctv.py`, `capture_from_cctv.py` and `check_embeddings.py`
+(command-line enrollment), `evaluate_faces.py`, `evaluate_reid.py` and
+`evaluate_gait.py` (evaluation), `download_violence_model.py`, `prepare_weapon_model.py`,
+`verify_weapon_model.py` and `verify_behavior_model.py` (optional models).
+Earlier versions and removed legacy code are in the Git history.
 
 ## Camera performance
 

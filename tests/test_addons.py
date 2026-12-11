@@ -378,5 +378,43 @@ class RecorderTests(unittest.TestCase):
             shutil.rmtree(folder, ignore_errors=True)
 
 
+class AppearanceColourTests(unittest.TestCase):
+    """Clothing colour matching for appearance search (no models needed)."""
+
+    @staticmethod
+    def patch(bgr):
+        rng = np.random.default_rng(0)
+        image = np.full((80, 60, 3), bgr, np.int32) + rng.integers(-12, 12, (80, 60, 3))
+        return np.clip(image, 0, 255).astype(np.uint8)
+
+    def track(self, upper_bgr, lower_bgr, upper_clip=None, lower_clip=None):
+        from python_engine.appearance_search import colour_shares
+        return {"colours": {
+            "upper": {"pixels": colour_shares(self.patch(upper_bgr)), "clip": upper_clip or {}},
+            "lower": {"pixels": colour_shares(self.patch(lower_bgr)), "clip": lower_clip or {}}}}
+
+    def test_white_shirt_in_dim_light_and_lit_black_pants_match(self):
+        from python_engine.appearance_search import _colour_ok, colour_terms
+        # The old single-label rule called both of these "gray".
+        person = self.track((165, 170, 172), (85, 80, 90))
+        self.assertTrue(_colour_ok(person, colour_terms("person in white shirt black pants")))
+        self.assertFalse(_colour_ok(person, colour_terms("red shirt")))
+
+    def test_clip_overrules_dark_pixels_when_sure_of_another_colour(self):
+        from python_engine.appearance_search import colour_score
+        jeans = self.track((200, 200, 200), (90, 60, 45), lower_clip={"blue": 0.95, "black": 0.03})
+        self.assertLess(colour_score(jeans, "black", "lower"), 0.7)
+        self.assertGreaterEqual(colour_score(jeans, "blue", "lower"), 0.7)
+
+    def test_close_up_without_colours_never_matches_a_colour(self):
+        from python_engine.appearance_search import colour_score
+        close_up = {"colours": {"upper": {"pixels": {}, "clip": {}}, "lower": {"pixels": {}, "clip": {}}}}
+        self.assertEqual(colour_score(close_up, "white", "upper"), 0.0)
+
+    def test_old_indexes_still_use_their_colour_names(self):
+        from python_engine.appearance_search import colour_score
+        self.assertEqual(colour_score({"upper_colour": "red", "lower_colour": None}, "red", "upper"), 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

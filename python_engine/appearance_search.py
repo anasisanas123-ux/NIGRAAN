@@ -66,10 +66,57 @@ def colour_name(region_bgr):
 
 
 def clothing_colours(crop):
-    h = crop.shape[0]
-    upper = crop[int(h * 0.20):int(h * 0.55)]
-    lower = crop[int(h * 0.58):int(h * 0.92)]
+    upper, lower = clothing_regions(crop)
     return colour_name(upper), colour_name(lower)
+
+
+def clothing_regions(crop):
+    h = crop.shape[0]
+    return crop[int(h * 0.20):int(h * 0.55)], crop[int(h * 0.58):int(h * 0.92)]
+
+
+def colour_shares(region_bgr):
+    """Share of clothing pixels (0-1) that could be each colour name.
+
+    The classes overlap on purpose: camera lighting turns a white shirt light
+    grey and black trousers dark grey or navy, so such pixels count for both
+    names. Search then asks "is a good part of this clothing white?" rather
+    than "is the single most common pixel class exactly white?".
+    """
+    shares = {name: 0.0 for name in COLOUR_NAMES}
+    if region_bgr is None or region_bgr.size == 0:
+        return shares
+    h, w = region_bgr.shape[:2]
+    region = region_bgr[:, int(w * 0.2):max(int(w * 0.8), int(w * 0.2) + 1)]
+    hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV).reshape(-1, 3).astype(np.int32)
+    if len(hsv) == 0:
+        return shares
+    skin = (hsv[:, 0] <= 22) & (hsv[:, 1] >= 45) & (hsv[:, 1] <= 175) & (hsv[:, 2] >= 90)
+    if (~skin).sum() >= 0.3 * len(hsv):
+        hsv = hsv[~skin]
+    hue, sat, val = hsv[:, 0], hsv[:, 1], hsv[:, 2]
+    masks = {
+        "black": (val < 65) | ((val < 105) & (sat < 90)),
+        "white": ((sat < 55) & (val > 150)) | ((sat < 30) & (val > 125)),
+        "gray": (sat < 55) & (val >= 55) & (val <= 205),
+    }
+    chroma = (sat >= 45) & (val >= 45)
+    hue_ranges = {"red": ((hue < 8) | (hue >= 172)), "orange": (hue >= 8) & (hue < 20) & (val >= 140),
+                  "brown": (hue >= 5) & (hue < 25) & (val < 160), "yellow": (hue >= 20) & (hue < 34),
+                  "green": (hue >= 34) & (hue < 85), "blue": (hue >= 85) & (hue < 130),
+                  "purple": (hue >= 130) & (hue < 150), "pink": (hue >= 150) & (hue < 172)}
+    for name, in_range in hue_ranges.items():
+        masks[name] = chroma & in_range
+    for name, mask in masks.items():
+        shares[name] = round(float(mask.mean()), 3)
+    return shares
+
+
+def _top_colour(scores):
+    if not scores:
+        return None
+    name = max(scores, key=scores.get)
+    return name if scores[name] >= 0.25 else None
 
 
 # ---------------------------------------------------------------- models
@@ -135,6 +182,39 @@ class Models:
         emb = emb / emb.norm(dim=-1, keepdim=True)
         mean = emb.mean(dim=0)
         return (mean / mean.norm()).float().cpu().numpy()
+
+    def _colour_text(self):
+        """CLIP text embeddings of each colour for upper and lower clothing (cached)."""
+        if getattr(self, "_colour_text_cache", None) is None:
+            templates = {
+                "upper": ["a photo of a person wearing a {} shirt", "a {} shirt", "a {} top"],
+                "lower": ["a photo of a person wearing {} pants", "{} trousers", "{} pants"],
+            }
+            cache = {}
+            for part, forms in templates.items():
+                rows = []
+                for colour in COLOUR_NAMES:
+                    with self.torch.no_grad():
+                        emb = self.clip.encode_text(self.tokenizer([f.format(colour) for f in forms]).to(self.device))
+                    emb = emb / emb.norm(dim=-1, keepdim=True)
+                    mean = emb.mean(dim=0)
+                    rows.append((mean / mean.norm()).float().cpu().numpy())
+                cache[part] = np.stack(rows)
+            self._colour_text_cache = cache
+        return self._colour_text_cache
+
+    def colour_probabilities(self, regions_bgr, part):
+        """CLIP's opinion of the clothing colour: {colour: probability}, averaged over regions."""
+        regions = [r for r in regions_bgr if r is not None and r.size and min(r.shape[:2]) >= 8]
+        if not regions:
+            return {}
+        emb = self.image_embeddings(regions)
+        logits = 100.0 * emb @ self._colour_text()[part].T
+        logits -= logits.max(axis=1, keepdims=True)
+        probs = np.exp(logits)
+        probs /= probs.sum(axis=1, keepdims=True)
+        mean = probs.mean(axis=0)
+        return {name: round(float(p), 3) for name, p in zip(COLOUR_NAMES, mean)}
 
     def face_embedding(self, image_bgr):
         """Best face embedding in an image, or None."""
@@ -246,7 +326,22 @@ def index_video(models, video_path, out_dir, sample_fps=3.0, progress=None, shou
         has_face.append(face_emb is not None)
         face.append(face_emb if face_emb is not None else np.zeros(512, np.float32))
         best = track["crops"][0]
-        upper, lower = clothing_colours(best[1])
+        # Clothing regions only make sense on a standing/sitting body. A wide
+        # box is a close-up (face and shoulders) where "shirt" and "trousers"
+        # would really be face, hair or background, so its colour stays unknown.
+        regions = [clothing_regions(c) for c in crops if c.shape[0] >= BODY_ASPECT * c.shape[1]]
+        colours = {}
+        for part, index in (("upper", 0), ("lower", 1)):
+            if not regions:
+                colours[part] = {"pixels": {}, "clip": {}}
+                continue
+            parts = [r[index] for r in regions]
+            pixel = [colour_shares(r) for r in parts]
+            colours[part] = {
+                "pixels": {n: round(float(np.mean([p[n] for p in pixel])), 3) for n in COLOUR_NAMES},
+                "clip": models.colour_probabilities(parts, part),
+            }
+        upper, lower = (_display_colour(colours["upper"]), _display_colour(colours["lower"]))
         thumb = f"thumbs/{number}.jpg"
         context = f"thumbs/{number}_scene.jpg"
         cv2.imwrite(os.path.join(out_dir, thumb), best[1], [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -254,6 +349,7 @@ def index_video(models, video_path, out_dir, sample_fps=3.0, progress=None, shou
         records.append({
             "number": number, "start": round(track["first"], 2), "end": round(track["last"], 2),
             "best_time": round(best[2], 2), "upper_colour": upper, "lower_colour": lower,
+            "colours": colours,
             "has_face": face_emb is not None, "thumb": thumb, "scene": context,
         })
         if progress:
@@ -327,15 +423,61 @@ def colour_terms(query):
     return terms
 
 
+def _display_colour(info):
+    """One colour name to show for a clothing part: CLIP's choice, unless the pixels clearly disagree."""
+    clip, pixels = info.get("clip") or {}, info.get("pixels") or {}
+    if not clip and not pixels:
+        return None
+    if clip:
+        name = max(clip, key=clip.get)
+        if clip[name] >= 0.30 or pixels.get(name, 0) >= 0.30:
+            return name
+    return _top_colour(pixels)
+
+
+def colour_score(track, colour, part):
+    """How well a track's clothing matches a colour, 0 (no) to 1 (clearly).
+
+    Two independent opinions: the share of pixels that could be that colour
+    under camera lighting, and CLIP's judgement of the clothing image. Either
+    one being confident is enough. Older indexes only stored one colour name.
+    """
+    parts = ("upper", "lower") if part is None else (part,)
+    best = 0.0
+    for name in parts:
+        info = (track.get("colours") or {}).get(name)
+        if info:
+            pixel = float(info.get("pixels", {}).get(colour, 0.0))
+            clip_probs = info.get("clip") or {}
+            clip = float(clip_probs.get(colour, 0.0))
+            clip_top = bool(clip_probs) and max(clip_probs, key=clip_probs.get) == colour
+            clip_score = min(1.0, clip / CLIP_FULL)
+            confident_other = bool(clip_probs) and not clip_top and max(clip_probs.values()) >= CLIP_SURE
+            if confident_other:
+                # e.g. dark blue jeans: many pixels are dark enough to pass as
+                # black, but CLIP is sure they are blue, so trust CLIP.
+                score = clip_score
+            else:
+                score = max(min(1.0, pixel / PIXEL_FULL), clip_score, 0.8 if clip_top else 0.0)
+        else:
+            score = 1.0 if track.get(f"{name}_colour") == colour else 0.0
+        best = max(best, score)
+    return best
+
+
+PIXEL_FULL = 0.55    # this share of clothing pixels in a colour counts as clearly that colour
+CLIP_FULL = 0.40     # this CLIP probability counts as clearly that colour
+CLIP_SURE = 0.60     # CLIP this sure of a different colour overrules the pixel count
+COLOUR_MATCH = 0.7   # colour_score needed for "that colour"
+BODY_ASPECT = 1.3    # person box height / width below this is a close-up: no clothing colours
+
+
 def _colour_ok(track, terms):
-    for colour, part in terms:
-        if part == "upper" and track.get("upper_colour") != colour:
-            return False
-        if part == "lower" and track.get("lower_colour") != colour:
-            return False
-        if part is None and colour not in (track.get("upper_colour"), track.get("lower_colour")):
-            return False
-    return True
+    return all(colour_score(track, colour, part) >= COLOUR_MATCH for colour, part in terms)
+
+
+def _colour_agreement(track, terms):
+    return float(np.mean([colour_score(track, colour, part) for colour, part in terms])) if terms else 0.0
 
 
 def search(indexes, text=None, photo=None, upper=None, lower=None, limit=60, text_query=None):
@@ -369,27 +511,33 @@ def search(indexes, text=None, photo=None, upper=None, lower=None, limit=60, tex
                 reasons[i].append(f"similar look {look[i]:.2f}")
             scores += combined
         for i, track in enumerate(tracks):
-            if upper and track.get("upper_colour") != upper:
+            if upper and colour_score(track, upper, "upper") < COLOUR_MATCH:
                 continue
-            if lower and track.get("lower_colour") != lower:
+            if lower and colour_score(track, lower, "lower") < COLOUR_MATCH:
                 continue
-            rows.append({**track, "source_id": source_id, "score": round(float(scores[i]), 4),
+            row = {k: v for k, v in track.items() if k != "colours"}
+            row["_track"] = track
+            rows.append({**row, "source_id": source_id, "score": round(float(scores[i]), 4),
                          "reasons": reasons[i]})
     rows.sort(key=lambda r: -r["score"])
     if photo is not None:
         rows = [r for r in rows if r["reasons"]]
     elif text is not None and rows:
         if terms:
-            coloured = [r for r in rows if _colour_ok(r, terms)]
+            coloured = [r for r in rows if _colour_ok(r["_track"], terms)]
             if coloured:
-                rows = coloured
-                for row in rows:
+                # Best colour agreement first, then the closest description.
+                coloured.sort(key=lambda r: (-round(_colour_agreement(r["_track"], terms), 1), -r["score"]))
+                for row in coloured:
                     row["reasons"].append("clothing colour matches")
+                rows = coloured
             else:
                 rows = rows[:5]
                 for row in rows:
                     row["reasons"].append("closest look only - no clothing in that colour was detected")
-                return rows
-        best = rows[0]["score"]
-        rows = [r for r in rows if r["score"] >= best - TEXT_RELATIVE]
+        else:
+            best = rows[0]["score"]
+            rows = [r for r in rows if r["score"] >= best - TEXT_RELATIVE]
+    for row in rows:
+        row.pop("_track", None)
     return rows[:limit]

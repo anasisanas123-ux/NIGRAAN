@@ -63,18 +63,6 @@ EMBEDDINGS_DIR = os.path.join(
     "embeddings"
 )
 
-DATABASE_PATH = os.path.join(
-    BASE_DIR,
-    "database",
-    "surveillance.db"
-)
-
-SCHEMA_PATH = os.path.join(
-    BASE_DIR,
-    "database",
-    "schema.sql"
-)
-
 
 # ============================================================
 # CAMERA SOURCES

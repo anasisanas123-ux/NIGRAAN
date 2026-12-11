@@ -73,7 +73,7 @@ can change results; do not compare old inflated counters as a speedup percentage
 
 - 33 historical patch/backup files moved under `archive/legacy_patches/`.
 - 12 manual diagnostics moved under `archive/manual_checks/`.
-- Other backup/reference material retained under `archive/`.
+- Other backup/reference material retained under `archive/` (the `archive/` folder was later removed; it remains in the Git history).
 - Guides moved to `docs/`; root CLI tools remain for compatibility.
 - Completed PyTorch installer removed, reclaiming 2.51 GiB; installed CUDA-enabled
   PyTorch/torchvision verified first. Setup still supports reinstalling pinned

@@ -69,6 +69,8 @@ class CameraPreview:
         self.smoother.forget_stale(now)
         output = self.annotator.draw(small, scaled)
         for model in self.activity_models:
+            if not getattr(model, "enabled", True):
+                continue  # switched off in the dashboard's Modules panel
             model.update(self.camera, packet.frame)
             annotate = getattr(model, "annotate", None)
             if annotate:

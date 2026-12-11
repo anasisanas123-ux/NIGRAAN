@@ -192,17 +192,21 @@ VIOLENCE_MODEL_PATH = os.path.join(
     "violence_rwf2000_x3d_m.pt",
 )
 VIOLENCE_MODEL_THRESHOLD = 0.40
-VIOLENCE_MODEL_CONFIRM_WINDOWS = 2
-VIOLENCE_MODEL_SAMPLE_INTERVAL = 0.25
+VIOLENCE_MODEL_CONFIRM_WINDOWS = 2   # positive clips needed...
+VIOLENCE_MODEL_CONFIRM_WINDOW = 3    # ...among the last this many (about 3 s)
+VIOLENCE_MODEL_STRONG_SCORE = 0.75   # one clip this confident alerts at once
+VIOLENCE_MODEL_SAMPLE_INTERVAL = 0.3  # 16 frames over ~5 s, like the RWF-2000 training clips
 VIOLENCE_MODEL_INFERENCE_INTERVAL = 1.0
 VIOLENCE_MODEL_ALERT_COOLDOWN = 20.0
 
 # Separate local gun/knife detector; does not replace any existing model.
 WEAPON_MODEL_ENABLED = True
 WEAPON_MODEL_PATH = os.path.join(DATA_DIR, 'models', 'weapon_gun_knife_yolo11n.onnx')
-WEAPON_MODEL_THRESHOLDS = {'gun': 0.55, 'knife': 0.60}
+WEAPON_MODEL_THRESHOLDS = {'gun': 0.45, 'knife': 0.50}
 WEAPON_MODEL_INTERVAL = 0.5
-WEAPON_MODEL_CONFIRM_FRAMES = 2
+WEAPON_MODEL_CONFIRM_FRAMES = 2   # hits needed...
+WEAPON_MODEL_CONFIRM_WINDOW = 4   # ...among the last this many checks (about 2 s)
+WEAPON_MODEL_STRONG_SCORE = 0.85  # one detection this confident alerts at once
 WEAPON_MODEL_COOLDOWN = 20.0
 
 

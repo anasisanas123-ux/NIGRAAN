@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from python_engine.weapon_detector import WeaponDetector
 
 
-def detection(label='gun', score=.9):
+def detection(label='gun', score=.7):
     return {'weapon_type': label, 'confidence': score, 'box': [.1, .1, .3, .3]}
 
 
@@ -31,11 +31,25 @@ class WeaponTests(unittest.TestCase):
             d._record_result('cam_b', [detection()], moment, now=moment)
         self.assertEqual(len(d.snapshot()), 3)
 
-    def test_absent_object_and_camera_gap_reset_confirmation(self):
+    def test_one_missed_check_does_not_cancel_a_weapon(self):
         d = self.detector
-        for time, items in ((1, [detection()]), (1.5, []), (2, [detection()]), (6, [detection()])):
+        for time, items in ((1, [detection()]), (1.5, []), (2, [detection()])):
+            d._record_result('cam_a', items, time, now=time)
+        self.assertEqual(len(d.snapshot()), 1)
+
+    def test_hits_too_far_apart_and_camera_gap_do_not_alert(self):
+        d = self.detector
+        for time, items in ((1, [detection()]), (1.5, []), (2, []), (2.5, []), (3, []), (3.5, [detection()])):
             d._record_result('cam_a', items, time, now=time)
         self.assertEqual(d.snapshot(), [])
+        d._record_result('cam_b', [detection()], 1, now=1)
+        d._record_result('cam_b', [detection()], 6, now=6)
+        self.assertEqual(d.snapshot(), [])
+
+    def test_very_confident_single_detection_alerts_at_once(self):
+        d = self.detector
+        d._record_result('cam_a', [detection(score=.9)], 1, now=1)
+        self.assertEqual(len(d.snapshot()), 1)
 
     def test_stale_result_does_not_alert_or_remain_on_video(self):
         d = self.detector
@@ -81,6 +95,54 @@ class WeaponTests(unittest.TestCase):
         drawn = self.detector.annotate('cam_a', frame, now=1.2)
         self.assertEqual(int(frame.sum()), 0)
         self.assertGreater(int(drawn.sum()), 0)
+
+    def test_knife_found_only_in_a_person_crop_maps_back_to_the_full_frame(self):
+        d = self.detector
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        seen_sizes = []
+
+        def fake_infer(image):
+            seen_sizes.append(image.shape[:2])
+            if image.shape[:2] == (1080, 1920):
+                return []  # too small to see in the whole frame
+            # Found in the lower-right quarter of the person crop.
+            return [{'weapon_type': 'knife', 'confidence': .8, 'box': [.5, .5, 1., 1.]}]
+
+        d._infer_image = fake_infer
+        person = (0.40, 0.30, 0.50, 0.80)
+        found = d._infer(frame, [person])
+        self.assertEqual(len(seen_sizes), 2)
+        self.assertEqual(len(found), 1)
+        left, top, right, bottom = d._person_crops(frame, [person])[0]
+        expected = [(left + (right - left) * .5) / 1920, (top + (bottom - top) * .5) / 1080,
+                    right / 1920, bottom / 1080]
+        np.testing.assert_allclose(found[0]['box'], expected, atol=1e-6)
+
+    def test_tiny_or_whole_frame_people_get_no_extra_crop_and_crops_are_capped(self):
+        d = self.detector
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        self.assertEqual(d._person_crops(frame, [(0.5, 0.5, 0.51, 0.52)]), [])
+        self.assertEqual(d._person_crops(frame, [(0.0, 0.0, 1.0, 1.0)]), [])
+        many = [(0.1 * i, 0.2, 0.1 * i + 0.08, 0.9) for i in range(9)]
+        self.assertEqual(len(d._person_crops(frame, many)), d.MAX_PERSON_CROPS)
+
+    def test_same_object_from_frame_and_crop_is_reported_once(self):
+        merged = WeaponDetector._merge([
+            {'weapon_type': 'gun', 'confidence': .7, 'box': [.1, .1, .3, .3]},
+            {'weapon_type': 'gun', 'confidence': .9, 'box': [.11, .1, .31, .3]},
+            {'weapon_type': 'knife', 'confidence': .8, 'box': [.1, .1, .3, .3]}])
+        self.assertEqual(sorted((m['weapon_type'], m['confidence']) for m in merged), [('gun', .9), ('knife', .8)])
+
+    def test_people_boxes_expire(self):
+        d = self.detector
+        d._started = True
+        frame = np.zeros((20, 20, 3), np.uint8)
+        d.set_people('cam_a', [[.1, .1, .5, .9]], now=0)
+        with patch('python_engine.weapon_detector.os.path.isfile', return_value=True):
+            d.update('cam_a', frame, now=1)
+            self.assertEqual(d._pending['cam_a'][2], [(.1, .1, .5, .9)])
+            d.update('cam_a', frame, now=5)
+            self.assertEqual(d._pending['cam_a'][2], [])
 
 
 if __name__ == '__main__':

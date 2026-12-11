@@ -65,6 +65,10 @@ const searchManager = createSearchManager({ io });
 const sightingSync = createSightingSync({ Sighting: require('./models/Sighting'), io });
 app.use('/api/attendance', attendanceRoutes);
 app.use('/api', mediaRoutes(searchManager));
+// custom detector training (trainer_service.py, on this PC or a TRAINER_URL machine).
+// The trainer is left running when the dashboard stops, so a training job survives a restart.
+const trainer = require('./services/trainerManager').createTrainerManager();
+app.use('/api/training', require('./routes/training')(trainer));
 app.get('/media/:kind/{*rest}', mediaRoutes.mediaHandler);
 for (const signal of ['exit', 'SIGINT', 'SIGTERM']) {
   process.on(signal, () => { searchManager.stopService(); if (signal !== 'exit') process.exit(0); });

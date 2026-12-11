@@ -55,6 +55,11 @@ data/exams/
 data/visitor_watchlist/
 data/models/clip/
 data/restricted_log/
+data/module_settings.json
 
 # Camera test frames (contain people)
 /test_frame.jpg
+
+# Custom training: client datasets, training runs and deployed detectors
+data/training/
+data/custom_models/

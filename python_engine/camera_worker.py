@@ -42,10 +42,12 @@ from python_engine.engine_api import (
     publish_preview,
     violence_classifier,
     weapon_detector,
+    custom_detectors,
     zone_store,
     exam_monitor,
     recorder,
     restricted_monitor,
+    module_enabled,
 )
 
 
@@ -174,7 +176,7 @@ def camera_worker(cam_id, source, result_queue, context):
         recognizer,
         publish_preview,
         # Recorder last, so the REC marker is drawn on top. Both receive raw frames.
-        (violence_classifier, weapon_detector, restricted_monitor, exam_monitor, recorder),
+        (violence_classifier, weapon_detector, custom_detectors, restricted_monitor, exam_monitor, recorder),
         zone_store,
     )
     preview.thread.start()
@@ -2217,7 +2219,7 @@ def camera_worker(cam_id, source, result_queue, context):
             #
             # It is diagnostic only.
             # =================================================
-            if GAIT_OBSERVATION_ENABLED:
+            if GAIT_OBSERVATION_ENABLED and module_enabled("gait"):
                 gait_candidates = []
 
                 # ---------------------------------------------

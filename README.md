@@ -154,6 +154,8 @@ None of these change face recognition, Re-ID or tracking.
 | Appearance search | **Recordings** tab | Search recordings or uploaded videos by description ("red hoodie", "glasses"), clothing colour, or a photo (face + look). Runs in `search_service.py`, which the dashboard starts on demand on 127.0.0.1:5002. CLIP weights (~600 MB) download into `data/models/clip` on first use. |
 | Exam mode | **Exam** tab, opens its own window | Flags a visible phone, looking around, leaving a seat, and students too close, with snapshots and a saved report in `data/exams/` (reports can be deleted). Face recognition is paused on the exam camera while the exam runs; students are numbered by seat (S1, S2, ...). The pose model downloads on first use (~6 MB). Thresholds are `EXAM_*` in `config.py`. |
 | Restricted areas | **Set zones** under a camera; log on the **Zones** tab | Each area is always closed or open during set hours. While closed, anyone inside is alerted and logged (entry, exit, people, snapshot) in `data/restricted_log/`. Uses its own person detector, so it works without recognition and outside the recognition zone. |
+| Modules | **⚙ Modules** in the top bar | Switch optional features on or off (weapon, violence, restricted areas, rapid movement, expired visitor, attendance, exam, recording, appearance search, custom detectors, gait). A switched-off feature stops analysing frames and its pages are hidden. Saved in `data/module_settings.json`. |
+| Custom detector training | **Training** tab | Upload a labelled YOLO zip (Roboflow/Kaggle export) for objects such as hard hats, vests, guns or ID cards, or a zip of `Fight/` and `NonFight/` video clips for violence. Labels are checked, a 70/20/10 split is made if needed, training runs with live progress, and a report scores the model on held-out data. Deploy it to the cameras, choose which classes alert, and roll back to any version. Runs in `trainer_service.py` (127.0.0.1:5003, started on demand) or on another GPU machine (`TRAINER_URL` in `dashboard/.env`). Data in `data/training/` and `data/custom_models/`. |
 | Expired visitor alert | automatic | A checked-out or expired visitor seen again raises an alert. Their face data is kept in `data/visitor_watchlist/` for `VISITOR_WATCHLIST_KEEP_DAYS` (7) days, then deleted. |
 
 ## Layout
@@ -167,6 +169,8 @@ None of these change face recognition, Re-ID or tracking.
 | `python_engine/camera_worker.py` | Existing tracking and identity decisions |
 | `python_engine/preview.py`, `display.py` | Independent previews and desktop display |
 | `python_engine/engine_api.py` | Dashboard APIs, shared JPEG encoding and health |
+| `python_engine/training/`, `trainer_service.py` | Dataset import, training jobs and evaluation for the Training tab |
+| `python_engine/custom_detectors.py`, `violence_versions.py` | Deployed custom detectors and violence model versions |
 | `dashboard/` | Express app and browser UI |
 | `tests/` | Automated offline regressions |
 | `scripts/` | Setup, model download, restart and diagnostic utilities |

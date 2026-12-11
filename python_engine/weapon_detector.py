@@ -12,31 +12,69 @@ import numpy as np
 class WeaponDetector:
     LABELS = ('gun', 'knife')
 
+    # Weapons in a hand are small in a full 1080p frame shrunk to 640 px, so
+    # each person seen by the engine is also checked as a zoomed-in crop.
+    MAX_PERSON_CROPS = 4
+    PERSON_BOX_TTL = 1.5          # seconds a person box from the engine stays usable
+    CROP_MARGIN = (0.35, 0.15)    # widen the person box (arms out, item held to the side)
+    MIN_CROP = 96                 # pixels; smaller people are covered by the full frame
+
     def __init__(self, model_path, enabled=True, thresholds=None, interval=.5,
-                 confirm_frames=2, cooldown=20., result_ttl=2.):
+                 confirm_frames=2, cooldown=20., result_ttl=2., use_gpu=True,
+                 confirm_window=4, strong_score=.85):
         self.model_path = os.path.abspath(model_path)
         self.enabled = bool(enabled)
         self.thresholds = dict(thresholds or {'gun': .55, 'knife': .60})
         self.interval = max(.2, float(interval))
         self.confirm_frames = max(2, int(confirm_frames))
+        # An alert needs confirm_frames hits among the last confirm_window checks,
+        # so one blurred or turned-away frame no longer cancels a real weapon.
+        # A single very confident hit (strong_score) alerts at once.
+        self.confirm_window = max(self.confirm_frames, int(confirm_window))
+        self.strong_score = float(strong_score)
         self.cooldown = max(1., float(cooldown))
         self.result_ttl = float(result_ttl)
+        self.use_gpu = bool(use_gpu)
         self._condition = threading.Condition()
         self._pending = {}
         self._last_sample = {}
         self._cameras = {}
-        self._streaks = {}
+        self._people = {}
+        self._streaks = {}  # (camera, label) -> recent hit/miss history
         self._last_alert = {}
         self._alerts = deque(maxlen=200)
         self._started = False
         self._session = None
+        self._device = 'not loaded'
         self._error = None
         self._state = ('disabled' if not enabled else
                        'waiting_frames' if os.path.isfile(self.model_path) else 'weights_missing')
 
+    def preload(self):
+        """Load the model in the background now, so the status is accurate before any camera connects."""
+        with self._condition:
+            if self.enabled and not self._started and os.path.isfile(self.model_path):
+                self._started = True
+                self._state = 'loading'
+                threading.Thread(target=self._worker, name='weapon-detector', daemon=True).start()
+
+    def set_people(self, camera_id, boxes, now=None):
+        """Normalised [x1, y1, x2, y2] boxes of the people the engine is tracking on a camera."""
+        now = time.monotonic() if now is None else float(now)
+        clean = []
+        for box in boxes or ():
+            try:
+                x1, y1, x2, y2 = [min(1.0, max(0.0, float(v))) for v in box]
+            except (TypeError, ValueError):
+                continue
+            if x2 > x1 and y2 > y1:
+                clean.append((x1, y1, x2, y2))
+        with self._condition:
+            self._people[str(camera_id)] = (now, clean)
+
     def status(self):
         with self._condition:
-            return {'state': self._state, 'error': self._error, 'device': 'cpu',
+            return {'state': self._state, 'error': self._error, 'device': self._device,
                     'classes': list(self.LABELS), 'thresholds': dict(self.thresholds),
                     'cameras': {cam: {key: value for key, value in info.items()
                                      if key != 'captured_at'} for cam, info in self._cameras.items()}}
@@ -65,7 +103,9 @@ class WeaponDetector:
             self._last_sample[camera_id] = now
             if camera_id not in self._pending and len(self._pending) >= 4:
                 self._pending.pop(next(iter(self._pending)))
-            self._pending[camera_id] = (frame.copy(), now)
+            seen_at, people = self._people.get(camera_id, (-float('inf'), []))
+            people = list(people) if now - seen_at <= self.PERSON_BOX_TTL else []
+            self._pending[camera_id] = (frame.copy(), now, people)
             self._condition.notify()
 
     def _load_session(self):
@@ -73,16 +113,66 @@ class WeaponDetector:
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
         options.inter_op_num_threads = 1
-        session = ort.InferenceSession(self.model_path, sess_options=options,
-                                       providers=['CPUExecutionProvider'])
+        providers = ['CPUExecutionProvider']
+        if self.use_gpu and 'CUDAExecutionProvider' in ort.get_available_providers():
+            providers.insert(0, 'CUDAExecutionProvider')
+        session = ort.InferenceSession(self.model_path, sess_options=options, providers=providers)
         names = ast.literal_eval(session.get_modelmeta().custom_metadata_map.get('names', '{}'))
         if names != {0: 'gun', 1: 'knife'}:
             raise ValueError('Weapon model must contain exactly gun and knife classes.')
         if session.get_inputs()[0].shape != [1, 3, 640, 640]:
             raise ValueError('Weapon model must accept one 640x640 RGB image.')
+        self._device = 'gpu' if session.get_providers()[0] == 'CUDAExecutionProvider' else 'cpu'
         return session
 
-    def _infer(self, frame):
+    def _person_crops(self, frame, people):
+        """Pixel regions around the largest people, widened to include held objects."""
+        height, width = frame.shape[:2]
+        regions = []
+        mx, my = self.CROP_MARGIN
+        for x1, y1, x2, y2 in sorted(people, key=lambda b: -(b[2] - b[0]) * (b[3] - b[1])):
+            bw, bh = x2 - x1, y2 - y1
+            left = int(max(0.0, x1 - bw * mx) * width)
+            right = int(min(1.0, x2 + bw * mx) * width)
+            top = int(max(0.0, y1 - bh * my) * height)
+            bottom = int(min(1.0, y2 + bh * my) * height)
+            if right - left < self.MIN_CROP or bottom - top < self.MIN_CROP:
+                continue
+            # A crop that already fills most of the frame adds nothing over the full frame.
+            if (right - left) * (bottom - top) > 0.6 * width * height:
+                continue
+            regions.append((left, top, right, bottom))
+            if len(regions) >= self.MAX_PERSON_CROPS:
+                break
+        return regions
+
+    @staticmethod
+    def _merge(detections):
+        """One box per object when the full frame and a person crop both found it."""
+        merged = []
+        for label in WeaponDetector.LABELS:
+            items = [d for d in detections if d['weapon_type'] == label]
+            if not items:
+                continue
+            boxes = [[d['box'][0], d['box'][1], d['box'][2] - d['box'][0], d['box'][3] - d['box'][1]] for d in items]
+            keep = cv2.dnn.NMSBoxes(boxes, [d['confidence'] for d in items], 0., .45)
+            merged.extend(items[int(i)] for i in np.asarray(keep).reshape(-1))
+        return sorted(merged, key=lambda item: item['confidence'], reverse=True)[:10]
+
+    def _infer(self, frame, people=()):
+        detections = self._infer_image(frame)
+        height, width = frame.shape[:2]
+        for left, top, right, bottom in self._person_crops(frame, people):
+            rw, rh = right - left, bottom - top
+            for item in self._infer_image(frame[top:bottom, left:right]):
+                x1, y1, x2, y2 = item['box']
+                item['box'] = [(left + x1 * rw) / width, (top + y1 * rh) / height,
+                               (left + x2 * rw) / width, (top + y2 * rh) / height]
+                item['source'] = 'person crop'
+                detections.append(item)
+        return self._merge(detections)
+
+    def _infer_image(self, frame):
         height, width = frame.shape[:2]
         ratio = min(640 / width, 640 / height)
         resized_width, resized_height = round(width * ratio), round(height * ratio)
@@ -136,13 +226,17 @@ class WeaponDetector:
                 key = (camera_id, label)
                 found = [item for item in detections if item['weapon_type'] == label]
                 if gap:
-                    self._streaks[key] = 0
-                count = min(self.confirm_frames, self._streaks.get(key, 0) + 1) if found else 0
-                self._streaks[key] = count
-                if count < self.confirm_frames or now - self._last_alert.get(key, -float('inf')) < self.cooldown:
+                    self._streaks.pop(key, None)
+                history = self._streaks.setdefault(key, deque(maxlen=self.confirm_window))
+                history.append(bool(found))
+                if not found:
+                    continue
+                score = max(item['confidence'] for item in found)
+                if sum(history) < self.confirm_frames and score < self.strong_score:
+                    continue
+                if now - self._last_alert.get(key, -float('inf')) < self.cooldown:
                     continue
                 self._last_alert[key] = now
-                score = max(item['confidence'] for item in found)
                 self._alerts.append({
                     'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                     'camera_id': camera_id, 'event_type': 'possible_weapon',
@@ -178,23 +272,27 @@ class WeaponDetector:
             with self._condition:
                 self._state, self._error = 'load_error', f'{type(error).__name__}: {error}'
             return
+        with self._condition:
+            self._state, self._error = 'ready', None
         while True:
             with self._condition:
                 self._condition.wait_for(lambda: bool(self._pending))
                 camera_id = next(iter(self._pending))
-                frame, captured_at = self._pending.pop(camera_id)
+                frame, captured_at, people = self._pending.pop(camera_id)
             try:
-                self._record_result(camera_id, self._infer(frame), captured_at)
+                self._record_result(camera_id, self._infer(frame, people), captured_at)
             except Exception as error:
                 with self._condition:
                     self._state, self._error = 'inference_error', f'{type(error).__name__}: {error}'
                     self._cameras.pop(camera_id, None)
                     for label in self.LABELS:
-                        self._streaks[(camera_id, label)] = 0
+                        self._streaks.pop((camera_id, label), None)
 
 
 def create_default_weapon_detector(config):
     return WeaponDetector(
         config.WEAPON_MODEL_PATH, enabled=config.WEAPON_MODEL_ENABLED,
         thresholds=config.WEAPON_MODEL_THRESHOLDS, interval=config.WEAPON_MODEL_INTERVAL,
-        confirm_frames=config.WEAPON_MODEL_CONFIRM_FRAMES, cooldown=config.WEAPON_MODEL_COOLDOWN)
+        confirm_frames=config.WEAPON_MODEL_CONFIRM_FRAMES, cooldown=config.WEAPON_MODEL_COOLDOWN,
+        confirm_window=getattr(config, 'WEAPON_MODEL_CONFIRM_WINDOW', 4),
+        strong_score=getattr(config, 'WEAPON_MODEL_STRONG_SCORE', .85))

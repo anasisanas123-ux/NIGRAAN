@@ -6,7 +6,7 @@
 // It runs inside the dashboard server, so email/SMS go out even with no tab open.
 const http = require('http');
 
-const DEFAULT_EMAIL_EVENTS = 'possible_weapon,possible_violent_activity,restricted_area_entry,expired_visitor_seen';
+const DEFAULT_EMAIL_EVENTS = 'possible_weapon,possible_violent_activity,restricted_area_entry,expired_visitor_seen,custom_detection';
 const DEFAULT_SMS_EVENTS = 'possible_weapon,possible_violent_activity';
 
 const EVENT_TITLES = {
@@ -20,6 +20,7 @@ const EVENT_TITLES = {
   exam_looking_around: 'Exam: looking around',
   exam_left_seat: 'Exam: left seat',
   exam_too_close: 'Exam: students too close',
+  custom_detection: 'Custom detector',
 };
 
 function parseList(value, fallback = '') {
@@ -36,11 +37,12 @@ function wants(eventTypes, eventType) {
 // Engine alerts have no id, so identify them by their content.
 function alertKey(alert) {
   return [alert.timestamp, alert.camera_id, alert.event_type, alert.zone_id || '',
-    alert.weapon_type || '', alert.description || ''].join('|');
+    alert.weapon_type || '', alert.detector_id || '', alert.label || '', alert.description || ''].join('|');
 }
 
 function titleFor(alert) {
   const title = EVENT_TITLES[alert.event_type] || String(alert.event_type || 'Activity alert').replace(/_/g, ' ');
+  if (alert.event_type === 'custom_detection' && alert.detector) return `${alert.detector}: ${alert.label || 'detection'}`;
   return alert.weapon_type ? `${title} (${alert.weapon_type})` : title;
 }
 

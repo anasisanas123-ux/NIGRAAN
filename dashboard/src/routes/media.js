@@ -20,6 +20,34 @@ function fail(res, error) {
 module.exports = function mediaRoutes(searchManager) {
   const router = express.Router();
 
+  // ---------------- module switches (stored in the engine)
+  // Appearance search runs in the dashboard's own search service, so its
+  // switch is also enforced here.
+  let searchEnabled = true;
+  const rememberModules = list => {
+    const search = (list || []).find(m => m.key === 'appearance_search');
+    if (search) searchEnabled = search.enabled;
+    return list;
+  };
+  engine.request('GET', '/modules').then(r => rememberModules(r.data)).catch(() => {});
+  router.get('/modules', async (req, res) => {
+    try { res.json({ success: true, data: rememberModules((await engine.request('GET', '/modules')).data) }); }
+    catch (e) { fail(res, e); }
+  });
+  router.put('/modules', async (req, res) => {
+    const changes = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!changes) return res.status(400).json({ success: false, error: 'Send the modules to change.' });
+    try {
+      const list = rememberModules((await engine.request('PUT', '/modules', changes)).data);
+      if (changes.appearance_search === false) searchManager.stopService();
+      req.app.get('io')?.emit('modules_changed', list);
+      res.json({ success: true, data: list });
+    } catch (e) { fail(res, e); }
+  });
+  const searchOff = (req, res, next) => (searchEnabled ? next()
+    : res.status(409).json({ success: false, error: 'Appearance search is switched off in Modules.' }));
+  router.use(['/search/index', '/search/query', '/uploads'], searchOff);
+
   // ---------------- recordings (start/stop live in the engine)
   router.get('/recordings/status', async (req, res) => {
     try { res.json({ success: true, data: (await engine.request('GET', '/recordings/status')).data }); }

@@ -232,15 +232,22 @@ class BehaviorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ViolenceClassifier._violence_probability(torch.tensor([[2., -1.]]))
 
-    def test_violence_cue_requires_consecutive_positive_windows_and_cooldown(self):
+    def test_violence_cue_needs_two_of_three_windows_and_cooldown(self):
         classifier = ViolenceClassifier('unused.pt', threshold=.4, confirm_windows=2)
-        classifier._record_score('cam_a', .8)
+        classifier._record_score('cam_a', .6)
         classifier._record_score('cam_a', .1)
-        classifier._record_score('cam_a', .8)
-        self.assertFalse(classifier.snapshot())
-        classifier._record_score('cam_a', .8)
-        self.assertEqual(len(classifier.snapshot()), 1)
+        classifier._record_score('cam_a', .1)
+        classifier._record_score('cam_a', .6)
+        self.assertFalse(classifier.snapshot())  # positives three windows apart
+        classifier._record_score('cam_a', .1)
+        classifier._record_score('cam_a', .6)
+        self.assertEqual(len(classifier.snapshot()), 1)  # one calm clip in between is fine
         classifier._record_score('cam_a', .9)
+        self.assertEqual(len(classifier.snapshot()), 1)  # cooldown
+
+    def test_very_confident_violence_window_alerts_at_once(self):
+        classifier = ViolenceClassifier('unused.pt', threshold=.4)
+        classifier._record_score('cam_a', .8)
         self.assertEqual(len(classifier.snapshot()), 1)
 
     def test_camera_outage_restarts_clip_collection_and_confirmation(self):
@@ -258,7 +265,7 @@ class BehaviorTests(unittest.TestCase):
         status = classifier.status()['cameras']['cam_a']
         self.assertEqual(status['sampled_frames'], 1)
         self.assertNotIn('last_inference_at', status)
-        self.assertEqual(classifier._streaks['cam_a'], 0)
+        self.assertNotIn('cam_a', classifier._streaks)
 
     def test_entry_dwell_and_rapid_motion_cues(self):
         monitor = BehaviorMonitor()

@@ -15,6 +15,8 @@ import config
 from python_engine.behavior_monitor import behavior_monitor
 from python_engine.violence_classifier import create_default_classifier
 from python_engine.weapon_detector import create_default_weapon_detector
+from python_engine.custom_detectors import create_default_custom_detectors
+from python_engine.violence_versions import ViolenceVersions
 from python_engine.zone_store import ZoneStore
 from python_engine.frame_buffer import RollingRate
 from python_engine.presence_log import PresenceLog
@@ -22,6 +24,7 @@ from python_engine.visitor_watchlist import create_default_watchlist
 from python_engine.recorder import create_default_recorder
 from python_engine.exam_monitor import create_default_exam_monitor
 from python_engine.restricted_monitor import RestrictedAreaMonitor
+from python_engine.module_settings import ModuleSettings
 
 
 app = Flask(__name__)
@@ -40,6 +43,13 @@ encoding_locks = {}
 preview_rates = {}
 violence_classifier = create_default_classifier(config)
 weapon_detector = create_default_weapon_detector(config)
+custom_detectors = create_default_custom_detectors(config)
+violence_versions = ViolenceVersions(
+    os.path.join(config.DATA_DIR, "custom_models", "violence"), custom_detectors.incoming, violence_classifier,
+    violence_classifier.checkpoint_path, violence_classifier.threshold,
+)
+if violence_versions.data["active_version"]:
+    violence_versions.apply()  # a fine-tuned version was chosen in the Training tab
 identity_recognizer = None
 zone_store = ZoneStore(config)
 # Add-ons. They read frames/results only and never change recognition.
@@ -49,6 +59,131 @@ recorder = create_default_recorder(config)
 exam_monitor = create_default_exam_monitor(config)
 # Restricted areas use their own person detector, not recognition results.
 restricted_monitor = RestrictedAreaMonitor(config, zone_store)
+
+# On/off switches for the optional features (dashboard "Modules" panel).
+module_settings = ModuleSettings(
+    os.path.join(config.DATA_DIR, "module_settings.json"),
+    defaults={
+        "weapon": getattr(config, "WEAPON_MODEL_ENABLED", True),
+        "violence": getattr(config, "VIOLENCE_MODEL_ENABLED", True),
+        "rapid_movement": getattr(config, "BEHAVIOR_MONITOR_ENABLED", True),
+    },
+)
+# Frame-analysing add-ons, by switch. The preview skips any whose enabled is False.
+_SWITCHED_MODELS = {
+    "weapon": weapon_detector,
+    "violence": violence_classifier,
+    "restricted": restricted_monitor,
+    "exam": exam_monitor,
+    "recording": recorder,
+    "custom_detectors": custom_detectors,
+}
+
+
+def module_enabled(key):
+    return module_settings.enabled(key)
+
+
+def _apply_module(key, enabled):
+    model = _SWITCHED_MODELS.get(key)
+    if model is not None:
+        model.enabled = bool(enabled)
+    if enabled:
+        if key == "weapon":
+            weapon_detector.preload()
+        elif key == "violence":
+            violence_classifier.preload()
+        return
+    # Switching off: finish what is running so nothing is left half-done.
+    if key == "recording":
+        recorder.stop_all()  # closes the files so they stay playable
+    elif key == "exam":
+        for camera in list(exam_monitor.active()):
+            exam_monitor.stop(camera)  # saves the report; recognition resumes
+    print(f"[MODULES] {key} switched off")
+
+
+for _key in _SWITCHED_MODELS:
+    _SWITCHED_MODELS[_key].enabled = module_settings.enabled(_key)
+module_settings.on_change(_apply_module)
+
+
+@app.route("/modules", methods=["GET", "PUT"])
+def modules():
+    if request.method == "PUT":
+        if not _is_local_request():
+            return {"success": False, "error": "Use the local dashboard to change modules."}, 403
+        try:
+            return {"success": True, "data": module_settings.update(request.get_json(silent=True))}
+        except ValueError as error:
+            return {"success": False, "error": str(error)}, 400
+        except OSError:
+            return {"success": False, "error": "Could not save the module settings."}, 500
+    return {"success": True, "data": module_settings.describe()}
+
+
+@app.route("/custom-models", methods=["GET", "POST"])
+def custom_models():
+    """Detectors trained in the dashboard. POST deploys weights from data/custom_models/_incoming."""
+    if request.method == "GET":
+        return {"success": True, "data": custom_detectors.list_models()}
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to deploy detectors."}, 403
+    body = request.get_json(silent=True) or {}
+    try:
+        model = custom_detectors.deploy(
+            name=body.get("name", ""), weights_file=str(body.get("weights_file", "")),
+            classes=body.get("classes"), metrics=body.get("metrics"), job_id=body.get("job_id"),
+            dataset=body.get("dataset"), imgsz=int(body.get("imgsz") or 640), model_id=body.get("model_id"),
+        )
+    except KeyError:
+        return {"success": False, "error": "Detector not found."}, 404
+    except (ValueError, TypeError) as error:
+        return {"success": False, "error": str(error)}, 400
+    except OSError:
+        return {"success": False, "error": "Could not save the detector."}, 500
+    return {"success": True, "data": model}, 201
+
+
+@app.route("/violence-model", methods=["GET", "POST", "PUT"])
+def violence_model_versions():
+    """Original + fine-tuned violence models. POST deploys, PUT {active_version} switches or rolls back."""
+    if request.method == "GET":
+        return {"success": True, "data": violence_versions.describe()}
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to change the violence model."}, 403
+    body = request.get_json(silent=True) or {}
+    try:
+        if request.method == "POST":
+            data = violence_versions.deploy(str(body.get("weights_file", "")), body.get("threshold", 0.5),
+                                            body.get("metrics"), body.get("job_id"), body.get("dataset"))
+            return {"success": True, "data": data}, 201
+        if body.get("delete_version") is not None:
+            return {"success": True, "data": violence_versions.delete(body["delete_version"])}
+        return {"success": True, "data": violence_versions.activate(body.get("active_version"))}
+    except KeyError:
+        return {"success": False, "error": "Version not found."}, 404
+    except (ValueError, TypeError) as error:
+        return {"success": False, "error": str(error)}, 400
+    except OSError:
+        return {"success": False, "error": "Could not save the violence model."}, 500
+
+
+@app.route("/custom-models/<model_id>", methods=["PUT", "DELETE"])
+def custom_model(model_id):
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to change detectors."}, 403
+    try:
+        if request.method == "DELETE":
+            custom_detectors.delete_model(model_id)
+            return {"success": True}
+        return {"success": True, "data": custom_detectors.update_model(model_id, request.get_json(silent=True))}
+    except KeyError:
+        return {"success": False, "error": "Detector not found."}, 404
+    except ValueError as error:
+        return {"success": False, "error": str(error)}, 400
+    except OSError:
+        return {"success": False, "error": "Could not save the detector settings."}, 500
 
 
 @app.route("/zones/<cam_id>", methods=["GET", "PUT"])
@@ -235,6 +370,8 @@ def recording_control(cam_id, action):
         return {"success": False, "error": "Unknown camera."}, 404
     try:
         if action == "start":
+            if not module_settings.enabled("recording"):
+                return {"success": False, "error": "Recording is switched off in Modules."}, 409
             body = request.get_json(silent=True) or {}
             return {"success": True, "data": recorder.start(cam_id, body.get("label", ""))}
         if action == "stop":
@@ -272,6 +409,8 @@ def exam_control(cam_id, action):
         return {"success": False, "error": "Unknown camera."}, 404
     try:
         if action == "start":
+            if not module_settings.enabled("exam"):
+                return {"success": False, "error": "Exam mode is switched off in Modules."}, 409
             body = request.get_json(silent=True) or {}
             return {"success": True, "data": exam_monitor.start(cam_id, body.get("name", ""))}
         if action == "stop":
@@ -332,15 +471,29 @@ def rebuild_embeddings():
 def update_analysis(cam_id, detections, source_shape, telemetry=None):
     """Only new, processed frames drive activity/occupancy decisions."""
     now = time.time()
-    for addon in (
-        lambda: presence_log.record(cam_id, detections),
-        lambda: visitor_watchlist.check(cam_id, detections),
+    for key, addon in (
+        ("attendance", lambda: presence_log.record(cam_id, detections)),
+        ("visitor_watchlist", lambda: visitor_watchlist.check(cam_id, detections)),
     ):
+        if not module_settings.enabled(key):
+            continue
         try:
             addon()
         except Exception as error:  # an add-on must never stop recognition
             print(f"[ADD-ON ERROR] {cam_id}: {type(error).__name__}: {error}")
-    if getattr(config, "BEHAVIOR_MONITOR_ENABLED", True):
+    try:
+        # The weapon detector zooms in on these people to find small hand-held objects.
+        frame_height, frame_width = source_shape[:2]
+        people = []
+        for detection in detections:
+            box = detection.get("body_bbox") or detection.get("bbox")
+            if box is not None and len(box) == 4 and frame_width and frame_height:
+                x1, y1, x2, y2 = [float(v) for v in box]
+                people.append([x1 / frame_width, y1 / frame_height, x2 / frame_width, y2 / frame_height])
+        weapon_detector.set_people(cam_id, people)
+    except Exception as error:
+        print(f"[ADD-ON ERROR] {cam_id}: weapon person boxes: {type(error).__name__}: {error}")
+    if module_settings.enabled("rapid_movement"):
         # Rapid-movement cues only. Restricted zones are handled by
         # restricted_monitor, which does not depend on recognition.
         behavior_monitor.update(cam_id, detections, source_shape, ())
@@ -454,7 +607,11 @@ def update_feed(cam_id, frame, detections=None, source_shape=None, activity_fram
     if activity_frame is not None:
         violence_classifier.update(cam_id, activity_frame)
         weapon_detector.update(cam_id, activity_frame)
-    frame = weapon_detector.annotate(cam_id, frame)
+        custom_detectors.update(cam_id, activity_frame)
+    if weapon_detector.enabled:
+        frame = weapon_detector.annotate(cam_id, frame)
+    if custom_detectors.enabled:
+        frame = custom_detectors.annotate(cam_id, frame)
     if cam_id in config.CAMERA_SOURCES:
         frame = zone_store.annotate(cam_id, frame)
     publish_preview(cam_id, frame, activity_frame)
@@ -586,19 +743,29 @@ def snapshot(cam_id):
     return Response(encoded.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+def _switched_status(model):
+    """A model's status, reported as 'disabled' while it is switched off in Modules."""
+    status = model.status()
+    if not getattr(model, "enabled", True):
+        status["state"] = "disabled"
+    return status
+
+
 @app.route("/behavior-alerts")
 def behavior_alerts():
     """Return recent, non-identifying review cues and model readiness."""
     alerts = (
         behavior_monitor.snapshot() + violence_classifier.snapshot() + weapon_detector.snapshot()
+        + custom_detectors.snapshot()
         + visitor_watchlist.snapshot() + exam_monitor.snapshot() + restricted_monitor.snapshot()
     )
     alerts.sort(key=lambda item: item.get("timestamp", ""), reverse=True)
     return {
         "status": "ok",
         "alerts": alerts[:200],
-        "violence_model": violence_classifier.status(),
-        "weapon_model": weapon_detector.status(),
+        "violence_model": _switched_status(violence_classifier),
+        "weapon_model": _switched_status(weapon_detector),
+        "custom_detectors": custom_detectors.status(),
         "exam": {"state": exam_monitor.status()["state"], "error": exam_monitor.status()["error"]},
         "visitor_watchlist": visitor_watchlist.status(),
         "monitor": {
@@ -613,6 +780,12 @@ def behavior_alerts():
 
 
 def start_engine():
+    # Load the review models now, so their status is accurate and the first
+    # camera frames are analysed straight away.
+    if module_settings.enabled("weapon"):
+        weapon_detector.preload()
+    if module_settings.enabled("violence"):
+        violence_classifier.preload()
     app.run(
         host=config.ENGINE_HOST,
         port=config.ENGINE_PORT,

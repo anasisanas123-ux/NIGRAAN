@@ -6,6 +6,8 @@ Accepted layouts (what Roboflow, Kaggle and CVAT exports usually look like):
 * ``images/train + labels/train`` ... plus ``data.yaml``
 * one folder of images with a ``.txt`` label next to each image (or in a
   sibling ``labels`` folder) plus ``classes.txt`` / ``obj.names``
+* Pascal VOC: ``.xml`` boxes (e.g. ``Annotations/`` + ``JPEGImages/``). These
+  are converted to YOLO; ``ImageSets/Main/{train,val,test}.txt`` give the split
 
 Every label line is checked. Bad lines are dropped and counted, polygon
 (segmentation) lines are turned into boxes, and images without a label file
@@ -30,7 +32,7 @@ from collections import Counter, defaultdict
 import yaml
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-KEEP_TYPES = IMAGE_TYPES | {".txt", ".yaml", ".yml", ".names", ".labels"}
+KEEP_TYPES = IMAGE_TYPES | {".txt", ".yaml", ".yml", ".names", ".labels", ".xml"}
 SPLITS = ("train", "val", "test")
 SPLIT_WORDS = {"train": "train", "training": "train", "val": "val", "valid": "val",
                "validation": "val", "test": "test", "testing": "test"}
@@ -167,6 +169,89 @@ def clean_label_lines(text, class_count):
     return lines, dropped
 
 
+def _voc_boxes(xml_path):
+    """(filename, width, height, [(name, x1, y1, x2, y2)]) from a VOC file, or None."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (ET.ParseError, OSError):
+        return None
+    if root.tag != "annotation":
+        return None
+    try:
+        width = float(root.findtext("size/width") or 0)
+        height = float(root.findtext("size/height") or 0)
+    except ValueError:
+        width = height = 0
+    boxes = []
+    for obj in root.findall("object"):
+        name = (obj.findtext("name") or "").strip()
+        try:
+            x1, y1, x2, y2 = (float(obj.findtext(f"bndbox/{k}")) for k in ("xmin", "ymin", "xmax", "ymax"))
+        except (TypeError, ValueError):
+            boxes.append((name, None, None, None, None))
+            continue
+        boxes.append((name, x1, y1, x2, y2))
+    return (root.findtext("filename") or "").strip(), width, height, boxes
+
+
+def convert_voc(folder):
+    """Write YOLO labels beside the images for every VOC .xml in ``folder``.
+
+    Returns (class names, {image path: split}) or (None, {}) when there is no
+    VOC annotation. Classes are ordered by how many boxes they have.
+    """
+    parsed = {}
+    for path in _walk(folder):
+        if path.lower().endswith(".xml"):
+            result = _voc_boxes(path)
+            if result is not None:
+                parsed[path] = result
+    if not parsed:
+        return None, {}
+    images = {}
+    for path in _walk(folder):
+        if os.path.splitext(path)[1].lower() in IMAGE_TYPES:
+            images.setdefault(os.path.splitext(os.path.basename(path))[0], path)
+    counts = Counter(name for _f, _w, _h, boxes in parsed.values() for name, *_ in boxes if name)
+    names = [name for name, _n in counts.most_common()]
+    index = {name: i for i, name in enumerate(names)}
+    for xml_path, (filename, width, height, boxes) in parsed.items():
+        stem = os.path.splitext(filename or os.path.basename(xml_path))[0]
+        image = images.get(stem) or images.get(os.path.splitext(os.path.basename(xml_path))[0])
+        if image is None:
+            continue
+        if width <= 0 or height <= 0:
+            try:
+                from PIL import Image
+                with Image.open(image) as opened:
+                    width, height = opened.size
+            except Exception:
+                continue
+        lines = []
+        for name, x1, y1, x2, y2 in boxes:
+            if name not in index or x1 is None:
+                lines.append("bad")  # counted as a dropped line by clean_label_lines
+                continue
+            x1, x2 = max(0.0, min(x1, x2)), min(width, max(x1, x2))
+            y1, y2 = max(0.0, min(y1, y2)), min(height, max(y1, y2))
+            lines.append(f"{index[name]} {(x1 + x2) / 2 / width:.6f} {(y1 + y2) / 2 / height:.6f} "
+                         f"{(x2 - x1) / width:.6f} {(y2 - y1) / height:.6f}")
+        with open(os.path.splitext(image)[0] + ".txt", "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    splits = {}
+    for path in _walk(folder):
+        parts = path.replace("\\", "/").lower().split("/")
+        split = SPLIT_WORDS.get(os.path.splitext(parts[-1])[0])
+        if split and len(parts) >= 3 and parts[-2] == "main" and parts[-3] == "imagesets":
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    stem = line.split()[0] if line.split() else ""
+                    if stem in images:
+                        splits[images[stem]] = split
+    return names, splits
+
+
 def _image_ok(path):
     try:
         from PIL import Image
@@ -187,8 +272,12 @@ def import_dataset(zip_path, dest, name, max_bytes=8 << 30, max_files=300_000, s
     try:
         _safe_extract(zip_path, raw, max_bytes, max_files)
         names = find_class_names(raw)
+        voc_splits = {}
         if not names:
-            raise DatasetError("No class names found. Include data.yaml (with 'names') or classes.txt.")
+            names, voc_splits = convert_voc(raw)
+        if not names:
+            raise DatasetError("No class names found. Include data.yaml (with 'names'), classes.txt, "
+                               "or Pascal VOC .xml annotations.")
         images = sorted(p for p in _walk(raw) if os.path.splitext(p)[1].lower() in IMAGE_TYPES)
         if not images:
             raise DatasetError("The zip has no images (.jpg, .png, .bmp or .webp).")
@@ -208,11 +297,12 @@ def import_dataset(zip_path, dest, name, max_bytes=8 << 30, max_files=300_000, s
                 report["dropped_lines"] += dropped
             if not lines:
                 report["background_images"] += 1
-            items.append((image, lines, _split_of(image, raw)))
+            items.append((image, lines, voc_splits.get(image) or _split_of(image, raw)))
         if not items:
             raise DatasetError("None of the images could be read.")
         if all(not lines for _, lines, _ in items):
-            raise DatasetError("No usable labels found. Labels must be YOLO .txt files (class cx cy w h).")
+            raise DatasetError("No usable labels found. Labels must be YOLO .txt files (class cx cy w h) "
+                               "or Pascal VOC .xml files.")
 
         given = {split for _, _, split in items if split}
         if "train" in given and "val" in given:

@@ -108,18 +108,49 @@ for _key in _SWITCHED_MODELS:
 module_settings.on_change(_apply_module)
 
 
+CUSTOM_PREFIX = "custom:"
+
+
+def _modules_list():
+    """Feature switches, then one switch per trained detector (added automatically)."""
+    items = module_settings.describe()
+    for model in custom_detectors.list_models():
+        alerts = ", ".join(model.get("alert_classes") or []) or "no alert classes"
+        items.append({
+            "key": CUSTOM_PREFIX + model["id"], "label": model.get("name") or model["id"],
+            "description": f"Trained detector. Alerts on: {alerts}.",
+            "enabled": bool(model.get("enabled")), "parent": "custom_detectors",
+        })
+    return items
+
+
 @app.route("/modules", methods=["GET", "PUT"])
 def modules():
     if request.method == "PUT":
         if not _is_local_request():
             return {"success": False, "error": "Use the local dashboard to change modules."}, 403
+        changes = request.get_json(silent=True)
         try:
-            return {"success": True, "data": module_settings.update(request.get_json(silent=True))}
+            if not isinstance(changes, dict) or not changes:
+                raise ValueError("Send the modules to change, for example {\"weapon\": false}.")
+            detectors = {k[len(CUSTOM_PREFIX):]: v for k, v in changes.items() if k.startswith(CUSTOM_PREFIX)}
+            features = {k: v for k, v in changes.items() if not k.startswith(CUSTOM_PREFIX)}
+            known = {m["id"] for m in custom_detectors.list_models()}
+            for model_id, value in detectors.items():
+                if model_id not in known:
+                    raise ValueError(f"Unknown module: {CUSTOM_PREFIX}{model_id}")
+                if not isinstance(value, bool):
+                    raise ValueError(f"{CUSTOM_PREFIX}{model_id} must be true or false.")
+            if features:
+                module_settings.update(features)
+            for model_id, value in detectors.items():
+                custom_detectors.update_model(model_id, {"enabled": value})
+            return {"success": True, "data": _modules_list()}
         except ValueError as error:
             return {"success": False, "error": str(error)}, 400
         except OSError:
             return {"success": False, "error": "Could not save the module settings."}, 500
-    return {"success": True, "data": module_settings.describe()}
+    return {"success": True, "data": _modules_list()}
 
 
 @app.route("/custom-models", methods=["GET", "POST"])

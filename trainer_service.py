@@ -54,6 +54,17 @@ BASE_MODELS = {
     "yolo11s.pt": "YOLO11 small: more accurate, about 2x slower",
     "yolov8s.pt": "YOLOv8 small: the model NIGRAAN already uses for people",
 }
+# Offered only when installed: retrains NIGRAAN's own gun/knife detector, so a
+# weapons dataset starts from a model that already knows guns and knives.
+WEAPON_BASE = "weapon_gun_knife_yolo11n.pt"
+WEAPON_BASE_LABEL = "NIGRAAN weapon model (gun, knife): improve the built-in detector"
+
+
+def base_models():
+    models = dict(BASE_MODELS)
+    if os.path.isfile(os.path.join(MODELS_DIR, WEAPON_BASE)):
+        models[WEAPON_BASE] = WEAPON_BASE_LABEL
+    return models
 VIOLENCE_BASE = "nigraan-violence"  # fine-tune the current violence model
 DATASET_TYPES = ("detection", "violence")
 IMAGE_SIZES = (320, 416, 512, 640, 768, 960)
@@ -127,7 +138,7 @@ def health():
         pass
     with lock:
         busy = next(iter(processes), None)
-    return {"ready": True, "device": device, "busy_job": busy, "base_models": BASE_MODELS,
+    return {"ready": True, "device": device, "busy_job": busy, "base_models": base_models(),
             "image_sizes": list(IMAGE_SIZES)}
 
 
@@ -282,7 +293,7 @@ def create_job():
     kind = report.get("type", "detection")
     violence = kind == "violence"
     base = VIOLENCE_BASE if violence else body.get("base_model", "yolo11n.pt")
-    if not violence and base not in BASE_MODELS:
+    if not violence and base not in base_models():
         return fail("Choose one of the listed base models.")
     try:
         epochs = int(body.get("epochs", 12 if violence else 50))

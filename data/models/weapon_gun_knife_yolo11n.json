@@ -1,10 +1,13 @@
 {
-  "source": "https://huggingface.co/cosgun99/gun-knife-yolo11n",
-  "revision": "572728c",
+  "source": "NIGRAAN training job job-20261215-143302-89c5 (CCTV Gun dataset, Roboflow cctv-gun-vbxyt v1, CC BY 4.0), fine-tuned from cosgun99/gun-knife-yolo11n",
   "classes": {
     "0": "gun",
     "1": "knife"
   },
-  "checkpoint_sha256": "07241a8fc57d0f3fd29231dd72b9f452375745290b2185440de0165590997cb5",
-  "onnx_sha256": "6892cf491c9a70dbd2b95dc139c470f31fd5cebb426d83a57093515bc5a0702a"
+  "test_map50": {
+    "new": 0.627,
+    "previous": 0.003
+  },
+  "onnx_sha256": "ebd9d7044cf1bdcb602077cfdbebb69f79bb5c30811efd07059073ef22e1f094",
+  "previous_model": "weapon_gun_knife_yolo11n.original.onnx"
 }

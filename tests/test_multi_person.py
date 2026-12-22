@@ -163,28 +163,57 @@ class FaceCreatedIdentityTests(unittest.TestCase):
 
 
 class CropScanTests(unittest.TestCase):
-    def recognizer(self, crop_boxes):
+    @staticmethod
+    def kps(box):
+        x1, y1, x2, y2 = box[:4]
+        w, h = x2 - x1, y2 - y1
+        return np.array([[x1 + .3*w, y1 + .4*h], [x1 + .7*w, y1 + .4*h], [x1 + .5*w, y1 + .6*h],
+                         [x1 + .35*w, y1 + .8*h], [x1 + .65*w, y1 + .8*h]])
+
+    def recognizer(self, frame_boxes, crop_boxes):
         rec = ArcFaceRecognizer.__new__(ArcFaceRecognizer)
         rec.inference_lock = threading.RLock()
         rec.crop_times, rec.crop_offsets = {}, {}
-        identity = Mock()
+        identity = Mock(input_size=(112, 112))
+        identity.get_feat.side_effect = lambda crops: np.ones((len(crops), 512), np.float32)
+        landmark = Mock()
+        detections = [(np.array(boxes, dtype=float).reshape(-1, 5),
+                       np.array([self.kps(b) for b in boxes]).reshape(-1, 5, 2))
+                      for boxes in (frame_boxes, crop_boxes)]
         rec.app = SimpleNamespace(
-            get=Mock(return_value=[SimpleNamespace(bbox=np.array([100., 100., 160., 160.]), det_score=0.9)]),
-            det_model=SimpleNamespace(detect=Mock(return_value=(np.array(crop_boxes, dtype=float), None))),
-            models={"detection": Mock(), "recognition": identity},
+            get=Mock(side_effect=AssertionError("full analysis should not run")),
+            det_model=SimpleNamespace(detect=Mock(side_effect=detections)),
+            models={"detection": Mock(), "recognition": identity, "landmark_3d_68": landmark},
         )
-        return rec, identity
+        return rec, identity, landmark
 
     def test_faces_already_found_are_not_identified_again(self):
         # Region (100,90)-(400,500) is padded by 15% of its width (45 px), so the
-        # crop starts at (55, 45). First box is the face the full-frame pass
-        # already found at (100,100)-(160,160); second is a new small face.
-        rec, identity = self.recognizer([[45, 55, 105, 115, 0.9], [200, 40, 230, 70, 0.8]])
+        # crop starts at (55, 45). First crop box is the face the full-frame pass
+        # already found at (100,100)-(160,160); second is a new face.
+        rec, identity, landmark = self.recognizer(
+            [[100, 100, 160, 160, 0.9]],
+            [[45, 55, 105, 115, 0.9], [200, 40, 260, 100, 0.8]])
         faces = rec._detect_faces(np.zeros((600, 800, 3), np.uint8), "cam_a", [[100, 90, 400, 500]])
         self.assertEqual(len(faces), 2)
-        self.assertEqual(identity.get.call_count, 1)          # only the new face
-        np.testing.assert_allclose(faces[1].bbox, [255, 85, 285, 115])  # moved into frame coordinates
+        self.assertEqual(identity.get_feat.call_count, 2)     # full frame, then only the new face
+        self.assertEqual(len(identity.get_feat.call_args.args[0]), 1)
+        np.testing.assert_allclose(faces[1].bbox, [255, 85, 315, 145])  # moved into frame coordinates
         self.assertEqual(rec.app.det_model.detect.call_args.kwargs["input_size"], (640, 640))
+
+    def test_faces_too_small_to_use_are_not_embedded(self):
+        # Under FACE_POSSIBLE_MIN_SIZE (40 px) or FACE_POSSIBLE_MIN_CONFIDENCE
+        # every later check rejects a face before reading its embedding.
+        rec, identity, landmark = self.recognizer(
+            [[100, 100, 160, 160, 0.9], [300, 100, 330, 130, 0.9], [400, 100, 470, 170, 0.2]], [])
+        faces = rec._detect_faces(np.zeros((600, 800, 3), np.uint8), "cam_a", [])
+        self.assertEqual(len(faces), 3)
+        self.assertIsNotNone(faces[0].embedding)
+        self.assertIsNone(faces[1].embedding)
+        self.assertIsNone(faces[2].embedding)
+        self.assertEqual(identity.get_feat.call_count, 1)      # one batch
+        self.assertEqual(len(identity.get_feat.call_args.args[0]), 1)
+        self.assertEqual(landmark.get.call_count, 1)
 
 
 class PoorFaceHoldTests(unittest.TestCase):

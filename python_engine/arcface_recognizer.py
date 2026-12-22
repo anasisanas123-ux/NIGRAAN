@@ -394,7 +394,11 @@ class ArcFaceRecognizer:
     def _detect_faces(self, frame, cam_id, regions):
         # Keep coordinates in the original stream. Crops avoid shrinking small
         # faces in wide CCTV images; they do not synthesize missing detail.
-        faces = list(self.app.get(frame))
+        if self._can_detect_only():
+            boxes, keypoints = self.app.det_model.detect(frame, max_num=0, metric='default')
+            faces = self._analyse_faces(frame, boxes, keypoints)
+        else:
+            faces = list(self.app.get(frame))
         now = time.monotonic()
         if now - self.crop_times.get(cam_id, -float('inf')) < config.FACE_CROP_INTERVAL:
             return faces
@@ -440,23 +444,59 @@ class ArcFaceRecognizer:
         and a face the full-frame pass already identified is skipped instead of
         being identified a second time. Same models, so same results per face.
         """
-        from insightface.app.common import Face
         boxes, keypoints = self.app.det_model.detect(
             crop, input_size=self.CROP_DETECT_SIZE, max_num=0, metric='default')
         offset = np.array([x1, y1, x1, y1])
-        found = []
+        keep = []
         for index in range(boxes.shape[0]):
             frame_box = boxes[index, 0:4] + offset
-            if any(self._box_iou(frame_box, face.bbox) > .4 for face in list(existing) + found):
+            if any(self._box_iou(frame_box, other) > .4
+                   for other in [face.bbox for face in existing] + [boxes[i, 0:4] + offset for i in keep]):
                 continue
+            keep.append(index)
+        found = self._analyse_faces(crop, boxes[keep], None if keypoints is None else keypoints[keep])
+        for face in found:
+            face.bbox = face.bbox + offset
+        return found
+
+    def _analyse_faces(self, image, boxes, keypoints):
+        """Build Face objects from detector output and add pose and identity.
+
+        Only faces that could ever be used get the landmark and recognition
+        models. Anything smaller than FACE_POSSIBLE_MIN_SIZE or below
+        FACE_POSSIBLE_MIN_CONFIDENCE is rejected by every later check before
+        its embedding is read, so computing one was wasted work (in a crowd
+        that is most faces). Recognition runs as one batch: the same network
+        on the same aligned crops, so embeddings are unchanged.
+        """
+        from insightface.app.common import Face
+        from insightface.utils import face_align
+        min_size = getattr(config, 'FACE_POSSIBLE_MIN_SIZE', 40)
+        min_score = getattr(config, 'FACE_POSSIBLE_MIN_CONFIDENCE', 0.40)
+        faces, usable = [], []
+        for index in range(boxes.shape[0]):
             face = Face(bbox=boxes[index, 0:4], det_score=boxes[index, 4],
                         kps=None if keypoints is None else keypoints[index])
-            for task, model in self.app.models.items():
-                if task != 'detection':
-                    model.get(crop, face)
-            face.bbox = frame_box
-            found.append(face)
-        return found
+            face.embedding = None
+            box = face.bbox
+            if (min(box[2] - box[0], box[3] - box[1]) >= min_size
+                    and float(face.det_score) >= min_score and face.kps is not None):
+                usable.append(face)
+            faces.append(face)
+        recognizer = None
+        for task, model in self.app.models.items():
+            if task == 'recognition':
+                recognizer = model
+            elif task != 'detection':
+                for face in usable:
+                    model.get(image, face)
+        if recognizer is not None and usable:
+            size = recognizer.input_size[0]
+            crops = [face_align.norm_crop(image, landmark=face.kps, image_size=size) for face in usable]
+            features = recognizer.get_feat(crops)
+            for face, feature in zip(usable, features):
+                face.embedding = feature.flatten()
+        return faces
 
     @staticmethod
     def _box_iou(a, b):

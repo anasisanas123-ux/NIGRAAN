@@ -108,6 +108,7 @@ class BodyDetector:
                 imgsz=1280,
                 verbose=False,
                 device=self.device,
+                half=self.device == "cuda",
             )
             if not tracked_results:
                 return results

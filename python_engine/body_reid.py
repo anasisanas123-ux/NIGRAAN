@@ -6,6 +6,8 @@ import cv2
 import torch
 from PIL import Image
 from torchvision import transforms
+from torchvision.transforms import InterpolationMode
+from torchvision.transforms import functional as TF
 
 import torchreid
 
@@ -55,6 +57,8 @@ class BodyReID:
         # original and flipped descriptors makes inference less sensitive to
         # which side of a person faces the camera. Keep the switch configurable
         # because it trades additional inference work for view robustness.
+        self.mean = torch.tensor([0.485, 0.456, 0.406], device=self.device).view(3, 1, 1)
+        self.std = torch.tensor([0.229, 0.224, 0.225], device=self.device).view(3, 1, 1)
         self.flip_test = bool(getattr(config, "REID_FLIP_TEST", True))
         self.min_crop_blur = float(getattr(config, "REID_MIN_CROP_BLUR", 2.0))
 
@@ -129,10 +133,16 @@ class BodyReID:
                 return None
         except (cv2.error, TypeError, ValueError):
             return None
-        image = Image.fromarray(crop).convert("RGB")
-        tensor = self.transform(image)
-        tensor = tensor.unsqueeze(0)
-        return tensor.to(self.device)
+        if crop.ndim == 2:
+            crop = np.repeat(crop[:, :, None], 3, axis=2)
+        # Same steps as the PIL transform kept in self.transform (antialiased
+        # bilinear resize to 256x128, scale to 0-1, ImageNet normalisation),
+        # done on the GPU: one upload of the raw crop instead of a CPU resize.
+        tensor = torch.from_numpy(np.ascontiguousarray(crop[:, :, :3])).to(self.device)
+        tensor = tensor.permute(2, 0, 1).float().div_(255.0)
+        tensor = TF.resize(tensor, [256, 128], interpolation=InterpolationMode.BILINEAR, antialias=True)
+        tensor = (tensor.clamp_(0.0, 1.0) - self.mean) / self.std
+        return tensor.unsqueeze(0)
 
     # =========================================================
     # SINGLE EMBEDDING

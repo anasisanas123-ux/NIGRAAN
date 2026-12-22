@@ -43,6 +43,35 @@ class ImportTests(unittest.TestCase):
     def tearDown(self):
         self.folder.cleanup()
 
+    def test_pascal_voc_is_converted_and_keeps_imagesets_split(self):
+        def xml(name, objects, width=64, height=64):
+            body = ''.join(f'<object><name>{n}</name><bndbox><xmin>{a}</xmin><ymin>{b}</ymin>'
+                           f'<xmax>{c}</xmax><ymax>{d}</ymax></bndbox></object>' for n, a, b, c, d in objects)
+            return (f'<annotation><filename>{name}.jpg</filename><size><width>{width}</width>'
+                    f'<height>{height}</height><depth>3</depth></size>{body}</annotation>')
+        files, sets = {}, {'train': [], 'val': [], 'test': []}
+        for i in range(10):
+            stem = f'{i:06d}'
+            files[f'VOC/JPEGImages/{stem}.jpg'] = image_bytes(i)
+            objects = [('person', 0, 0, 32, 32), ('person', 32, 32, 64, 64)] + ([('hat', 16, 16, 48, 48)] if i % 2 else [])
+            if i == 0:
+                objects.append(('person', 'x', 0, 1, 1))  # broken box
+            files[f'VOC/Annotations/{stem}.xml'] = xml(stem, objects)
+            sets['train' if i < 6 else 'val' if i < 8 else 'test'].append(stem)
+        for split, stems in sets.items():
+            files[f'VOC/ImageSets/Main/{split}.txt'] = '\n'.join(stems) + '\n'
+        files['VOC/ImageSets/Main/trainval.txt'] = '\n'.join(sets['train'] + sets['val']) + '\n'
+        make_zip(self.root / 'voc.zip', files)
+        report = import_dataset(str(self.root / 'voc.zip'), str(self.root / 'out'), 'Helmets')
+        self.assertEqual(report['classes'], ['person', 'hat'])          # most boxes first
+        self.assertEqual(report['split'], 'kept the split from the zip')
+        self.assertEqual({k: v['images'] for k, v in report['splits'].items()}, {'train': 6, 'val': 2, 'test': 2})
+        self.assertEqual(report['boxes_per_class'], {'person': 20, 'hat': 5})
+        self.assertEqual(report['dropped_lines'], 1)
+        label = (self.root / 'out' / 'labels' / 'train').glob('*.txt')
+        lines = sorted(next(iter(sorted(label))).read_text().split('\n'))
+        self.assertIn('0 0.250000 0.250000 0.500000 0.500000', lines)
+
     def test_roboflow_layout_keeps_its_split(self):
         files = {'data.yaml': yaml.safe_dump({'names': ['helmet', 'head'], 'nc': 2})}
         for split, count in (('train', 6), ('valid', 2), ('test', 2)):

@@ -109,6 +109,13 @@ class WeaponDetector:
             self._condition.notify()
 
     def _load_session(self):
+        # PyTorch must load its CUDA/cuDNN DLLs before ONNX Runtime does: if
+        # ONNX Runtime goes first on Windows, later PyTorch GPU models (violence,
+        # custom detectors) fail with "cudnn_cnn64_9.dll ... procedure not found".
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            pass
         import onnxruntime as ort
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2

@@ -72,14 +72,47 @@ class ModulesEndpointTests(unittest.TestCase):
     def tearDown(self):
         self.folder.cleanup()
 
+    class FakeDetectors:
+        def __init__(self):
+            self.models = {"hard-hat": {"id": "hard-hat", "name": "Hard hat detector", "enabled": True,
+                                        "alert_classes": ["no_helmet"]}}
+
+        def list_models(self):
+            return [dict(m) for m in self.models.values()]
+
+        def update_model(self, model_id, changes):
+            self.models[model_id].update(changes)
+
     def test_get_and_put(self):
-        with patch.object(self.api, "module_settings", self.settings):
+        with patch.object(self.api, "module_settings", self.settings), \
+                patch.object(self.api, "custom_detectors", self.FakeDetectors()):
             listing = self.client.get("/modules").get_json()["data"]
-            self.assertEqual(len(listing), len(MODULES))
+            self.assertEqual(len(listing), len(MODULES) + 1)
             response = self.client.put("/modules", json={"gait": False})
             self.assertEqual(response.status_code, 200)
             self.assertFalse(self.settings.enabled("gait"))
             self.assertEqual(self.client.put("/modules", json={"gait": "x"}).status_code, 400)
+
+    def test_each_trained_detector_gets_its_own_switch(self):
+        detectors = self.FakeDetectors()
+        with patch.object(self.api, "module_settings", self.settings), \
+                patch.object(self.api, "custom_detectors", detectors):
+            row = self.client.get("/modules").get_json()["data"][-1]
+            self.assertEqual((row["key"], row["label"], row["parent"], row["enabled"]),
+                             ("custom:hard-hat", "Hard hat detector", "custom_detectors", True))
+            self.assertIn("no_helmet", row["description"])
+            response = self.client.put("/modules", json={"custom:hard-hat": False, "gait": False})
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(detectors.models["hard-hat"]["enabled"])
+            self.assertFalse(self.settings.enabled("gait"))
+            # A new detector appears with no code change.
+            detectors.models["fire"] = {"id": "fire", "name": "Fire", "enabled": False, "alert_classes": []}
+            keys = [m["key"] for m in self.client.get("/modules").get_json()["data"]]
+            self.assertIn("custom:fire", keys)
+            # Unknown or non-boolean detector switches change nothing.
+            self.assertEqual(self.client.put("/modules", json={"custom:nope": True}).status_code, 400)
+            self.assertEqual(self.client.put("/modules", json={"custom:fire": "yes", "gait": True}).status_code, 400)
+            self.assertFalse(self.settings.enabled("gait"))
 
     def test_switched_off_model_reports_disabled(self):
         model = self.api.weapon_detector

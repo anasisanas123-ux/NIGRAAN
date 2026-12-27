@@ -90,6 +90,9 @@ class ZoneStore:
 
     def save(self, camera, value):
         cleaned = self.validate(camera, value)
+        # A partial request must not silently erase the areas it leaves out.
+        if 'recognition' not in value or 'restricted' not in value:
+            raise ValueError('Send both the recognition area and the restricted areas.')
         with self.lock:
             updated = {**self.data, camera: cleaned}
             os.makedirs(os.path.dirname(self.path), exist_ok=True)

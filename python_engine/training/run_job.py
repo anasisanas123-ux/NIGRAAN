@@ -111,13 +111,19 @@ def main(job_folder):
     started = time.monotonic()
     last_write = [0.0]
 
+    batches_done = [0]  # Ultralytics does not expose the batch number to callbacks
+
+    def on_epoch_start(trainer):
+        batches_done[0] = 0
+
     def on_batch_end(trainer):
+        batches_done[0] += 1
         now = time.monotonic()
         if now - last_write[0] < 2:
             return
         last_write[0] = now
         batches = max(1, len(trainer.train_loader))
-        done = trainer.epoch + min(1.0, (getattr(trainer, "batch_i", 0) + 1) / batches)
+        done = trainer.epoch + min(1.0, batches_done[0] / batches)
         _update(trainer, done)
 
     def on_epoch_end(trainer):
@@ -144,6 +150,7 @@ def main(job_folder):
                         eta_s=max(0, round(elapsed / done * (trainer.epochs - done))) if done >= 1 else None)
         write_progress(progress_path, progress)
 
+    model.add_callback("on_train_epoch_start", on_epoch_start)
     model.add_callback("on_train_batch_end", on_batch_end)
     model.add_callback("on_fit_epoch_end", on_epoch_end)
     model.train(

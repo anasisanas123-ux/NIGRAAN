@@ -1,4 +1,8 @@
 """Check the existing behavior checkpoint without opening cameras or starting servers."""
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
+
 import argparse
 import hashlib
 from pathlib import Path

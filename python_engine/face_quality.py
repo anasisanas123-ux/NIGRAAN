@@ -86,6 +86,20 @@ class FaceEvidence:
         self.lock = threading.Lock()
         self.tracks = {}
 
+    @staticmethod
+    def _walked(a, b):
+        """The same face a moment later on a walking person.
+
+        Between two checks (about 0.2 s) a face can move by its own width, so
+        its boxes no longer overlap. Used only when both sightings matched the
+        same enrolled person: close by and of similar size.
+        """
+        size_a, size_b = max(a[2]-a[0], a[3]-a[1]), max(b[2]-b[0], b[3]-b[1])
+        if min(size_a, size_b) <= 0 or max(size_a, size_b) > 1.6 * min(size_a, size_b):
+            return False
+        dx, dy = (a[0]+a[2]-b[0]-b[2]) / 2, (a[1]+a[3]-b[1]-b[3]) / 2
+        return (dx*dx + dy*dy) ** .5 <= 1.5 * max(size_a, size_b)
+
     def confirm(self, camera, observations, version, required=3, now=None):
         now = time.monotonic() if now is None else now
         with self.lock:
@@ -101,7 +115,9 @@ class FaceEvidence:
                     intersection = max(0,min(a[2],box[2])-max(a[0],box[0])) * max(0,min(a[3],box[3])-max(a[1],box[1]))
                     union = (a[2]-a[0])*(a[3]-a[1])+(box[2]-box[0])*(box[3]-box[1])-intersection
                     if union > 0 and intersection/union >= .4:
-                        candidates.append((intersection/union, i))
+                        candidates.append((1 + intersection/union, i))
+                    elif identity and t['identity'] == identity and self._walked(a, box):
+                        candidates.append((intersection/union if union > 0 else 0, i))
                 if candidates:
                     _, index = max(candidates)
                     t = tracks[index]

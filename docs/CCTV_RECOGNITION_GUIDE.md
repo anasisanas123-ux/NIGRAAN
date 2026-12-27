@@ -69,7 +69,7 @@ Run from the project root (preferably with the live engine stopped to avoid GPU
 contention):
 
 ```powershell
-.\venv\Scripts\python.exe evaluate_faces.py camera_test.csv --output face_evaluation.json
+.\venv\Scripts\python.exe tools/evaluate_faces.py camera_test.csv --output face_evaluation.json
 ```
 
 The report separates correct known matches, missed known identities, wrong names

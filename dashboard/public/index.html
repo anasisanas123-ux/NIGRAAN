@@ -476,6 +476,15 @@ body::after{
 .dash-page{max-width:1680px;margin:0 auto;padding:24px clamp(14px,2.2vw,34px) 36px}
 .nav{gap:18px;padding:0 clamp(14px,2vw,30px);box-shadow:0 8px 30px rgba(0,0,0,.22)}
 .nav-tab{border-radius:6px 6px 0 0;padding:9px 14px}
+.nav-menu{position:relative;margin-right:auto}
+.nav-menu-btn{display:flex;align-items:center;gap:10px;min-width:190px;padding:9px 14px;cursor:pointer;color:var(--gold);background:var(--bg3);border:1px solid var(--border2);border-radius:8px;font:600 11px 'Orbitron',monospace;letter-spacing:1px;text-transform:uppercase}
+.nav-menu-btn:hover,.nav-menu-btn[aria-expanded=true]{border-color:var(--gold)}
+.nav-menu-btn .caret{margin-left:auto;transition:transform .15s}.nav-menu-btn[aria-expanded=true] .caret{transform:rotate(180deg)}
+.nav-tabs{display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:120;flex-direction:column;gap:2px;min-width:240px;max-height:calc(100vh - 80px);overflow-y:auto;padding:6px;background:var(--bg2,#0c0c06);border:1px solid var(--border2);border-radius:10px;box-shadow:0 18px 44px rgba(0,0,0,.6)}
+.nav-tabs.open{display:flex}
+.nav-tab{color:var(--text);display:flex;align-items:center;gap:12px;width:100%;padding:10px 12px;border:none;border-radius:6px;text-align:left;white-space:nowrap}
+.nav-tab .ico{width:18px;text-align:center;flex-shrink:0}
+.nav-tab:hover,.nav-tab:focus-visible{background:rgba(245,197,24,.08);outline:none}.nav-tab:hover,.nav-tab.active{color:var(--gold)}.nav-tab.active{background:rgba(245,197,24,.14)}
 .cam-grid{gap:16px}
 .cam-card,.stat-card,.panel,.enroll-card,.student-card{border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.14)}
 .cam-card{border-color:rgba(245,197,24,.19)}
@@ -567,6 +576,8 @@ body::after{
 .x-toolbar .x-grow{flex:1 1 240px}.x-toolbar .x-grow input{width:100%}
 .x-file-btn{display:inline-flex!important;align-items:center;gap:6px;cursor:pointer}
 .x-check{display:flex!important;align-items:center;gap:6px;height:38px;font-size:11px!important}
+.tr-more{margin:4px 0 10px;font-size:11px;color:var(--text-dim)}.tr-more>summary{cursor:pointer;color:var(--gold);padding:4px 0}.tr-more>.x-toolbar{margin-top:8px}
+.tr-plain{margin:10px 0 0;font-size:13px;line-height:1.6;color:var(--text)}
 .x-note{color:var(--text-muted);font-size:11px;line-height:1.6;margin:0 0 8px;max-width:900px}
 .x-table-wrap{overflow-x:auto;border:1px solid var(--border2);border-radius:8px}
 .x-table{width:100%;border-collapse:collapse;font-size:12px;min-width:620px}
@@ -611,7 +622,6 @@ body::after{
 
 @media(max-width:1080px){
   .nav{height:auto;min-height:56px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
-  .nav-tabs{order:3;width:100%;overflow-x:auto;justify-content:center}
   .nav-right{margin-left:auto}
   .stats-row{grid-template-columns:repeat(2,minmax(0,1fr))}
   .bottom-grid{grid-template-columns:1fr}
@@ -623,8 +633,6 @@ body::after{
   .nav-brand-text{font-size:14px}
   .nav-right{gap:5px}
   .live-badge,#clock{display:none}
-  .nav-tabs{justify-content:flex-start}
-  .nav-tab{white-space:nowrap;padding:9px 12px;font-size:10px}
   .stats-row{gap:8px}
   .stat-card{padding:13px 14px}
   .stat-val{font-size:25px}
@@ -840,18 +848,21 @@ body::after{
       </svg>
       <span class="nav-brand-text">NIGR<span>AAN</span></span>
     </div>
-    <div class="nav-tabs">
-      <button class="nav-tab active" onclick="showDashTab('live',this)">&#127909; Live</button>
-      <button class="nav-tab" onclick="showDashTab('students',this)">&#128101; Students</button>
-      <button class="nav-tab" onclick="showDashTab('enroll',this)">&#43; Enroll</button>
-      <button class="nav-tab" onclick="showDashTab('visitors',this)">&#128100; Visitors</button>
-      <button class="nav-tab" onclick="showDashTab('history',this)">&#128203; History</button>
-      <button class="nav-tab" onclick="showDashTab('zones',this)">&#9638; Zones</button>
-      <button class="nav-tab" onclick="showDashTab('activity',this)">&#9888; Activity Review</button>
-      <button class="nav-tab" data-tab="attendance" onclick="showDashTab('attendance',this)">&#10003; Attendance</button>
-      <button class="nav-tab" data-tab="recordings" onclick="showDashTab('recordings',this)">&#9210; Recordings</button>
-      <button class="nav-tab" data-tab="exam" onclick="showDashTab('exam',this)">&#9998; Exam</button>
-      <button class="nav-tab" data-tab="training" onclick="showDashTab('training',this)">&#9881; Training</button>
+    <div class="nav-menu" id="nav-menu">
+      <button class="nav-menu-btn" id="nav-menu-btn" type="button" aria-expanded="false" aria-controls="nav-tabs" onclick="toggleNavMenu()">&#9776; <span id="nav-current">Live</span><span class="caret">&#9662;</span></button>
+      <div class="nav-tabs" id="nav-tabs">
+        <button class="nav-tab active" type="button" data-tab="live" onclick="showDashTab('live',this)"><span class="ico">&#127909;</span><span class="lbl">Live</span></button>
+        <button class="nav-tab" type="button" data-tab="students" onclick="showDashTab('students',this)"><span class="ico">&#128101;</span><span class="lbl">Students</span></button>
+        <button class="nav-tab" type="button" data-tab="enroll" onclick="showDashTab('enroll',this)"><span class="ico">&#43;</span><span class="lbl">Enroll</span></button>
+        <button class="nav-tab" type="button" data-tab="visitors" onclick="showDashTab('visitors',this)"><span class="ico">&#128100;</span><span class="lbl">Visitors</span></button>
+        <button class="nav-tab" type="button" data-tab="history" onclick="showDashTab('history',this)"><span class="ico">&#128203;</span><span class="lbl">History</span></button>
+        <button class="nav-tab" type="button" data-tab="zones" onclick="showDashTab('zones',this)"><span class="ico">&#9638;</span><span class="lbl">Zones</span></button>
+        <button class="nav-tab" type="button" data-tab="activity" onclick="showDashTab('activity',this)"><span class="ico">&#9888;</span><span class="lbl">Activity Review</span></button>
+        <button class="nav-tab" type="button" data-tab="attendance" onclick="showDashTab('attendance',this)"><span class="ico">&#10003;</span><span class="lbl">Attendance</span></button>
+        <button class="nav-tab" type="button" data-tab="recordings" onclick="showDashTab('recordings',this)"><span class="ico">&#9210;</span><span class="lbl">Recordings</span></button>
+        <button class="nav-tab" type="button" data-tab="exam" onclick="showDashTab('exam',this)"><span class="ico">&#9998;</span><span class="lbl">Exam</span></button>
+        <button class="nav-tab" type="button" data-tab="training" onclick="showDashTab('training',this)"><span class="ico">&#9881;</span><span class="lbl">Training</span></button>
+      </div>
     </div>
     <div class="nav-right">
       <span class="live-badge">&#9679; Live</span>
@@ -1096,46 +1107,56 @@ body::after{
   <!-- TRAINING TAB -->
   <div id="dash-training" class="dash-page">
     <div class="dashboard-heading">
-      <div><div class="dashboard-eyebrow">Customisation / Models</div><h1 class="dashboard-title">Train your own detector</h1><p class="dashboard-description">Teach NIGRAAN to spot something new (hard hats, safety vests, ID cards, smoke…) from your own labelled images, check how good it is, then run it on the cameras.</p></div>
+      <div><div class="dashboard-eyebrow">Customisation / Models</div><h1 class="dashboard-title">Train your own detector</h1><p class="dashboard-description">Teach NIGRAAN to spot something new (hard hats, safety vests, ID cards, smoke…): add example pictures, press Start, then use it on your cameras.</p></div>
       <button class="clear-btn" type="button" onclick="loadTrainingTab()">Refresh</button>
     </div>
     <p id="tr-status" class="x-note">Checking the trainer&hellip;</p>
     <section class="panel x-section">
-      <div class="panel-hdr">1 &middot; Upload a labelled dataset</div>
+      <div class="panel-hdr">On your cameras now</div>
+      <div class="x-pad">
+        <div id="tr-models" class="x-list"><div class="placeholder">No detectors deployed yet.</div></div>
+        <details class="tr-more"><summary>Violence model version and help</summary>
+          <p class="x-note">Choose which classes raise an alert (e.g. &ldquo;no_helmet&rdquo; but not &ldquo;helmet&rdquo;). Other classes are only drawn on the video. An alert needs the class in 2 of the last 4 checks (one per second), or one very confident detection. Every deployed version is kept, so you can roll back. All custom detectors can be switched off together in Modules.</p>
+          <div id="tr-violence" class="x-list" style="margin-bottom:8px"></div>
+        </details>
+      </div>
+    </section>
+    <section class="panel x-section">
+      <div class="panel-hdr">1 &middot; Add your examples</div>
       <div class="x-pad">
         <div class="x-toolbar">
-          <label class="x-grow">Dataset name<input id="tr-ds-name" maxlength="80" placeholder="e.g. Hard hats, site cameras"></label>
-          <label>Type<select id="tr-ds-type"><option value="detection">Objects in images (hard hat, gun, vest…)</option><option value="violence">Violence in video clips</option></select></label>
+          <label class="x-grow">Name<input id="tr-ds-name" maxlength="80" placeholder="e.g. Hard hats, site cameras"></label>
+          <label>What should it spot?<select id="tr-ds-type"><option value="detection">An object in pictures (hard hat, vest…)</option><option value="violence">Fighting in video clips</option></select></label>
           <label class="history-export-btn x-file-btn">&#8679; Choose zip<input id="tr-ds-file" type="file" accept=".zip,application/zip" hidden onchange="uploadDataset(this.files[0]);this.value=''"></label>
         </div>
         <div id="tr-upload-progress" class="x-progress" hidden><div></div><span></span></div>
-        <p class="x-note"><strong>Objects:</strong> a zip in YOLO format, e.g. a Roboflow &ldquo;YOLOv8&rdquo; export or a Kaggle YOLO dataset: images, one .txt label per image, and data.yaml (or classes.txt) with the class names. Every label is checked.<br><strong>Violence:</strong> a zip of video clips in two folders, e.g. <code>Fight/</code> and <code>NonFight/</code> (the RWF-2000 layout works as is). Each video becomes 5-second, 16-frame clips, just as the live cameras are checked.<br>If the zip has no train/valid split, one is made: 70% train, 20% validation, 10% test.</p>
-        <div id="tr-datasets" class="x-list"><div class="placeholder">No datasets yet.</div></div>
+        <details class="tr-more"><summary>What should the zip contain?</summary><p class="x-note" style="margin-top:6px"><strong>Objects:</strong> a zip in YOLO or Pascal VOC format, e.g. a Roboflow &ldquo;YOLOv8&rdquo; export or a Kaggle YOLO dataset: images, one .txt label per image, and data.yaml (or classes.txt) with the class names. Every label is checked.<br><strong>Violence:</strong> a zip of video clips in two folders, e.g. <code>Fight/</code> and <code>NonFight/</code> (the RWF-2000 layout works as is). Each video becomes 5-second, 16-frame clips, just as the live cameras are checked.<br>If the zip has no train/valid split, one is made: 70% train, 20% validation, 10% test.</p></details>
+        <div id="tr-datasets-now" class="x-list"></div>
+        <details class="tr-more"><summary id="tr-datasets-sum">Your examples</summary><div id="tr-datasets" class="x-list" style="margin-top:8px"></div></details>
       </div>
     </section>
     <section class="panel x-section">
-      <div class="panel-hdr">2 &middot; Train</div>
+      <div class="panel-hdr">2 &middot; Train it</div>
       <div class="x-pad">
         <form class="x-toolbar" onsubmit="event.preventDefault();startTraining()">
-          <label class="x-grow">Detector name<input id="tr-name" maxlength="80" placeholder="e.g. Safety gear"></label>
-          <label>Dataset<select id="tr-dataset" onchange="syncTrainForm()"></select></label>
-          <label>Base model<select id="tr-base"></select></label>
-          <label>Epochs<input id="tr-epochs" type="number" min="1" max="300" value="50" style="width:80px"></label>
-          <label>Image size<select id="tr-imgsz"><option>416</option><option>512</option><option selected>640</option><option>768</option></select></label>
-          <label>Batch<input id="tr-batch" type="number" min="1" max="64" value="8" style="width:70px"></label>
+          <label class="x-grow">Name it<input id="tr-name" maxlength="80" placeholder="e.g. Safety gear"></label>
+          <label>Learn from<select id="tr-dataset" onchange="syncTrainForm()"></select></label>
+          <label>Training time<select id="tr-preset" onchange="syncTrainForm()"><option value="quick">Quick try-out</option><option value="normal" selected>Recommended</option><option value="best">Longest, most accurate</option></select></label>
           <button class="add-btn" type="submit">Start training</button>
         </form>
-        <p class="x-note">Starts from a model that already knows everyday objects and fine-tunes it on your images. 50 epochs is a good first run; training stops early if it stops improving. Training on this PC shares the GPU with the live cameras, so recognition may slow down while it runs. If it runs out of memory, lower the batch.</p>
+        <p id="tr-estimate" class="x-note"></p>
+        <details class="tr-more"><summary>Advanced settings (optional)</summary>
+          <div class="x-toolbar">
+            <label>Starting model<select id="tr-base"></select></label>
+            <label>Training rounds (epochs)<input id="tr-epochs" type="number" min="1" max="300" value="50" style="width:80px" oninput="showTrainEstimate()"></label>
+            <label>Image size<select id="tr-imgsz"><option>416</option><option>512</option><option selected>640</option><option>768</option></select></label>
+            <label>Images at once (batch)<input id="tr-batch" type="number" min="1" max="64" value="8" style="width:70px"></label>
+          </div>
+          <p class="x-note">These are filled in for you by &ldquo;Training time&rdquo;. If training runs out of memory, lower &ldquo;Images at once&rdquo;.</p>
+        </details>
         <p id="tr-train-status" class="history-status" role="status"></p>
-        <div id="tr-jobs" class="x-list"><div class="placeholder">No training jobs yet.</div></div>
-      </div>
-    </section>
-    <section class="panel x-section">
-      <div class="panel-hdr">3 &middot; Detectors on the cameras</div>
-      <div class="x-pad">
-        <p class="x-note">Choose which classes raise an alert (e.g. &ldquo;no_helmet&rdquo; but not &ldquo;helmet&rdquo;). Other classes are only drawn on the video. An alert needs the class in 2 of the last 4 checks (one per second), or one very confident detection. Every deployed version is kept, so you can roll back. All custom detectors can be switched off together in Modules.</p>
-        <div id="tr-violence" class="x-list" style="margin-bottom:8px"></div>
-        <div id="tr-models" class="x-list"><div class="placeholder">No detectors deployed yet.</div></div>
+        <div id="tr-jobs-now" class="x-list"></div>
+        <details class="tr-more"><summary id="tr-jobs-sum">Past trainings</summary><div id="tr-jobs" class="x-list" style="margin-top:8px"></div></details>
       </div>
     </section>
   </div>
@@ -1408,13 +1429,20 @@ function tick(){
 }
 tick(); setInterval(tick,1000);
 
+function toggleNavMenu(open){
+  const menu=document.getElementById('nav-tabs'), show=open===undefined?!menu.classList.contains('open'):open;
+  menu.classList.toggle('open',show);
+  document.getElementById('nav-menu-btn').setAttribute('aria-expanded',String(show));
+}
 function showDashTab(id,btn){
+  btn=btn||document.querySelector(`.nav-tab[data-tab="${id}"]`);
+  toggleNavMenu(false);
   if(id!=='visitors') stopVisitorCamera();
   if(id!=='enroll'&&typeof stopEnrollmentCamera==='function') stopEnrollmentCamera();
   document.querySelectorAll('.dash-page').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.nav-tab').forEach(t=>t.classList.remove('active'));
   document.getElementById('dash-'+id).classList.add('active');
-  if(btn) btn.classList.add('active');
+  if(btn){ btn.classList.add('active'); document.getElementById('nav-current').textContent=btn.querySelector('.lbl').textContent; }
   if(id==='students') loadStudents();
   if(id==='visitors') loadVisitors();
   if(id==='history') loadHistory();
@@ -1821,7 +1849,7 @@ async function loadBehaviorAlerts(){
     const payload=await response.json();
     if(!response.ok||!payload.success) throw new Error(payload.error||'Activity cues are unavailable.');
     const model=payload.model||{};const modelStatus=document.getElementById('violence-model-status');
-    const statusText={ready:`Violence model ready on ${String(model.device||'').startsWith('cuda')?'GPU':'CPU'} · review-only`,loading:'Violence model loading…',waiting_frames:'Violence model installed · waiting for camera frames',weights_missing:'Violence model weights not installed. Run python download_violence_model.py.',disabled:'Violence detection is switched off (Modules)',load_error:'Violence model could not load. Check Python console and checkpoint compatibility.',inference_error:'Violence model inference failed. Check Python console.'};
+    const statusText={ready:`Violence model ready on ${String(model.device||'').startsWith('cuda')?'GPU':'CPU'} · review-only`,loading:'Violence model loading…',waiting_frames:'Violence model installed · waiting for camera frames',weights_missing:'Violence model weights not installed. Run python tools/download_violence_model.py.',disabled:'Violence detection is switched off (Modules)',load_error:'Violence model could not load. Check Python console and checkpoint compatibility.',inference_error:'Violence model inference failed. Check Python console.'};
     if(modelStatus){
       const cameras=Object.entries(model.cameras||{}).map(([id,camera])=>
         camera.last_inference_at
@@ -2026,7 +2054,7 @@ function showAlertToast(title,text){
     toast=document.createElement('div');
     toast.id='alert-toast'; toast.className='alert-toast'; toast.setAttribute('role','alert');
     toast.title='Open Activity Review';
-    toast.onclick=()=>{ toast.remove(); showDashTab('activity',[...document.querySelectorAll('.nav-tab')].find(t=>t.textContent.includes('Activity'))); };
+    toast.onclick=()=>{ toast.remove(); showDashTab('activity'); };
     document.body.appendChild(toast);
   }
   toast.innerHTML=`<strong>&#9888; ${escHtml(title)}</strong>${escHtml(text)}`;
@@ -2468,6 +2496,10 @@ async function deleteExamReport(id,name){
 let trainingTimer=null, trainingData={datasets:[],jobs:[],models:[]}, openReports=new Set(), openDeploy=new Set();
 const fmtPct=v=>v==null?'–':(v*100).toFixed(1)+'%';
 const VERDICT_BADGE={good:'ok',usable:'warn',weak:'bad'};
+const VERDICT_TEXT={good:'Ready to use',usable:'Usable, expect some mistakes',weak:'Not ready yet'};
+const outOf100=v=>Math.round((v||0)*100);
+const verdictBadge=r=>`<span class="x-badge ${VERDICT_BADGE[r.verdict]||'info'}">${escHtml(VERDICT_TEXT[r.verdict]||r.verdict)}</span>`;
+const detailsButton=(j,open)=>`<button class="x-btn" type="button" onclick="openReports.${open?'delete':'add'}('${j.id}');renderJobs()">${open?'Hide technical details':'Technical details'}</button>`;
 async function loadTrainingTab(){
   await loadTrainerStatus();
   await Promise.all([loadDatasets(),loadJobs(),loadCustomModels(),loadViolenceVersions()]);
@@ -2488,10 +2520,15 @@ async function loadTrainerStatus(){
     if(keep) base.value=keep;
   }catch(e){ el.textContent='The trainer is not available: '+e.message; }
 }
+function foldList(id,now,rest,card,title){
+  document.getElementById(id+'-now').innerHTML=now.map(card).join('');
+  document.getElementById(id).innerHTML=rest.map(card).join('')||'<div class="placeholder">Nothing here yet.</div>';
+  document.getElementById(id+'-sum').textContent=`${title} (${rest.length})`;
+}
 async function loadDatasets(){
-  try{ trainingData.datasets=await api('/api/training/datasets'); }catch(e){ document.getElementById('tr-datasets').innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`; return; }
+  try{ trainingData.datasets=await api('/api/training/datasets'); }catch(e){ document.getElementById('tr-datasets-now').innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`; return; }
   const list=trainingData.datasets;
-  document.getElementById('tr-datasets').innerHTML=list.length?list.map(d=>{
+  const card=d=>{
     if(d.state==='importing') return `<div class="x-card"><h3>${escHtml(d.name)}</h3><div class="x-meta">Checking labels and preparing the split&hellip;</div></div>`;
     if(d.state==='error') return `<div class="x-card"><h3>${escHtml(d.name)} <span class="x-badge bad">failed</span></h3><div class="x-meta">${escHtml(d.error)}</div><div class="x-actions"><button class="x-btn danger" type="button" onclick="deleteDataset('${escHtml(d.id)}')">Dismiss</button></div></div>`;
     if(d.type==='violence'){
@@ -2503,7 +2540,9 @@ async function loadDatasets(){
     const classes=Object.entries(d.boxes_per_class||{}).map(([k,v])=>`<span class="x-badge ${v<50?'warn':'info'}">${escHtml(k)}: ${v}</span>`).join('');
     const warn=(d.warnings||[]).length?`<ul class="tr-warn">${d.warnings.map(w=>`<li>${escHtml(w)}</li>`).join('')}</ul>`:'';
     return `<div class="x-card"><div class="tr-head" style="display:flex;justify-content:space-between;gap:10px"><div><h3>${escHtml(d.name)}</h3><div class="x-meta">${d.images} images (${escHtml(splits)}) &middot; ${escHtml(d.split)}${d.background_images?` &middot; ${d.background_images} without objects`:''}</div></div><button class="x-btn danger" type="button" onclick="deleteDataset('${escHtml(d.id)}')">Delete</button></div><div class="x-counts">${classes}</div>${warn}</div>`;
-  }).join(''):'<div class="placeholder">No datasets yet.</div>';
+  };
+  // Only what needs attention stays in view; finished examples are folded away.
+  foldList('tr-datasets',list.filter(d=>d.state!=='ready'),list.filter(d=>d.state==='ready'),card,'Your examples');
   const sel=document.getElementById('tr-dataset'), keep=sel.value;
   sel.innerHTML=list.filter(d=>d.state==='ready').map(d=>`<option value="${escHtml(d.id)}" data-type="${escHtml(d.type||'detection')}">${escHtml(d.name)} (${d.type==='violence'?d.videos+' videos':d.images+' images'})</option>`).join('')||'<option value="">Upload a dataset first</option>';
   if(keep&&[...sel.options].some(o=>o.value===keep)) sel.value=keep;
@@ -2534,21 +2573,42 @@ async function deleteDataset(id){
   try{ await api(`/api/training/datasets/${encodeURIComponent(id)}`,{method:'DELETE'}); }catch(e){ alert(e.message); }
   loadDatasets();
 }
+// Non-technical users pick a training time; it fills in the technical settings.
+const TRAIN_PRESETS={
+  quick:{detection:{epochs:15,batch:8,base:'yolo11n.pt'},violence:{epochs:5,batch:4}},
+  normal:{detection:{epochs:50,batch:8,base:'yolo11n.pt'},violence:{epochs:12,batch:4}},
+  best:{detection:{epochs:100,batch:8,base:'yolo11s.pt'},violence:{epochs:25,batch:4}},
+};
+function selectedDataset(){ return trainingData.datasets.find(d=>d.id===document.getElementById('tr-dataset').value); }
 function syncTrainForm(){
-  const opt=document.getElementById('tr-dataset').selectedOptions[0];
-  const violence=Boolean(opt&&opt.dataset.type==='violence');
+  const data=selectedDataset(), violence=Boolean(data&&data.type==='violence');
   for(const id of ['tr-base','tr-imgsz']) document.getElementById(id).closest('label').style.display=violence?'none':'';
-  const epochs=document.getElementById('tr-epochs'), batch=document.getElementById('tr-batch');
-  if(violence!==(epochs.dataset.mode==='violence')){
-    epochs.value=violence?12:50; batch.value=violence?4:8; epochs.dataset.mode=violence?'violence':'detection';
+  const preset=document.getElementById('tr-preset'), epochs=document.getElementById('tr-epochs'), base=document.getElementById('tr-base');
+  const mode=preset.value+(violence?'-violence':'-detection');
+  if(epochs.dataset.mode!==mode&&(violence||base.options.length)){ // keep manual changes until the choice changes
+    const p=TRAIN_PRESETS[preset.value][violence?'violence':'detection'];
+    epochs.value=p.epochs; document.getElementById('tr-batch').value=p.batch;
+    if(p.base){ base.value=p.base; document.getElementById('tr-imgsz').value='640'; }
+    epochs.dataset.mode=mode;
   }
+  showTrainEstimate();
+}
+function showTrainEstimate(){
+  const data=selectedDataset(), el=document.getElementById('tr-estimate');
+  if(!data){ el.textContent='Add your examples in step 1 first.'; return; }
+  // Seconds per example per round, measured on this project's RTX 3070 laptop with the cameras running.
+  const violence=data.type==='violence', count=violence?data.clips:data.images;
+  const each=violence?0.035:document.getElementById('tr-base').value==='yolo11n.pt'?0.011:0.022;
+  const minutes=Math.max(1,Math.round(count*Number(document.getElementById('tr-epochs').value)*each/60));
+  const time=minutes<60?`${minutes} minute${minutes===1?'':'s'}`:`${(minutes/60).toFixed(1)} hours`;
+  el.textContent=`Roughly ${time} at most. It stops by itself when it is no longer improving. The live cameras may be slower while it trains.`;
 }
 async function startTraining(){
   const status=document.getElementById('tr-train-status');
   const body={dataset_id:document.getElementById('tr-dataset').value,name:document.getElementById('tr-name').value.trim(),
     base_model:document.getElementById('tr-base').value,epochs:Number(document.getElementById('tr-epochs').value),
     imgsz:Number(document.getElementById('tr-imgsz').value),batch:Number(document.getElementById('tr-batch').value)};
-  if(!body.dataset_id){ status.textContent='Upload a dataset first.'; return; }
+  if(!body.dataset_id){ status.textContent='Add your examples in step 1 first.'; return; }
   status.textContent='Starting…';
   try{ await api('/api/training/jobs',{method:'POST',body}); status.textContent='Training queued. It starts as soon as the GPU is free.'; await loadJobs(); scheduleTrainingRefresh(); }
   catch(e){ status.textContent=e.message; }
@@ -2558,24 +2618,28 @@ function jobProgress(j){
   if(j.state==='queued') return '<div class="x-meta">Waiting for the trainer&hellip;</div>';
   if(j.state!=='running') return '';
   const pct=Math.round((p.fraction||0)*100);
-  const label=p.state==='evaluating_baseline'?'Scoring the original model first…':p.state==='evaluating'?'Evaluating on the test data…':p.state==='training'?`Epoch ${p.epoch}/${p.epochs} · ${pct}%${p.eta_s!=null?` · about ${fmtDuration(p.eta_s)} left`:''}`:'Starting (loading the base model)…';
+  const label=p.state==='evaluating_baseline'?'Scoring the original model first…':p.state==='evaluating'?'Checking it on examples it has not seen…':p.state==='training'?`Learning: ${pct}%${p.eta_s!=null?` · about ${fmtDuration(p.eta_s)} left`:''}`:'Starting (loading the base model)…';
   return `<div class="x-progress" style="margin:10px 0 0"><div style="width:${pct}%"></div><span>${escHtml(label)}</span></div>`;
 }
-function violenceReport(r){
+function violenceReport(j){
+  const r=j.report;
   const b=r.baseline||{}, c=r.confusion||{};
   const delta=r.improvement_f1>0?`+${(r.improvement_f1*100).toFixed(1)}`:(r.improvement_f1*100).toFixed(1);
   const row=(label,m)=>`<tr><td>${label}</td><td>${fmtPct(m.accuracy)}</td><td>${fmtPct(m.precision)}</td><td>${fmtPct(m.recall)}</td><td>${fmtPct(m.f1)}</td><td>${m.threshold}</td></tr>`;
-  return `<div class="x-counts"><span class="x-badge ${VERDICT_BADGE[r.verdict]||'info'}">${escHtml(r.verdict)}</span><span class="x-badge info">F1 ${fmtPct(r.f1)} (${delta} vs original)</span><span class="x-badge">${r.epochs_run} epochs · ${fmtDuration(r.train_seconds)}</span></div>
+  const plain=`<div class="x-counts">${verdictBadge(r)}</div><p class="tr-plain">On ${r.eval_clips} clips it had not seen, it caught <strong>${c.tp} of ${c.tp+c.fn} fights</strong> and raised <strong>${c.fp} false alarm${c.fp===1?'':'s'}</strong> on ${c.fp+c.tn} calm clips.${r.improvement_f1<=0?' This is not better than the original model, so keeping the original is recommended.':' This is better than the original model.'}</p>`;
+  if(!openReports.has(j.id)) return plain+detailsButton(j,false);
+  return plain+`<div class="x-counts"><span class="x-badge info">F1 ${fmtPct(r.f1)} (${delta} vs original)</span><span class="x-badge">${r.epochs_run} epochs · ${fmtDuration(r.train_seconds)}</span></div>
     <div class="x-table-wrap tr-report"><table class="x-table"><thead><tr><th>Model</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>Alert threshold</th></tr></thead><tbody>${row('Original',b)}${row('Fine-tuned',r)}</tbody></table></div>
-    <p class="x-note" style="margin-top:6px">Both scored on the same ${r.eval_clips} ${escHtml(r.split)} clips, which were never used for training. Fine-tuned: ${c.tp} fights caught, ${c.fn} missed, ${c.fp} false alarms, ${c.tn} calm clips correct. ${escHtml(r.advice)}${r.improvement_f1<=0?' It did not beat the original, so keeping the original is recommended.':''}</p>`;
+    <p class="x-note" style="margin-top:6px">Both scored on the same ${r.eval_clips} ${escHtml(r.split)} clips, which were never used for training. ${escHtml(r.advice)}</p>${detailsButton(j,true)}`;
 }
 function jobReport(j){
   const r=j.report; if(!r) return '';
-  if(r.type==='violence') return violenceReport(r);
-  const summary=`<div class="x-counts"><span class="x-badge ${VERDICT_BADGE[r.verdict]||'info'}">${escHtml(r.verdict)}</span><span class="x-badge info">mAP50 ${fmtPct(r.map50)}</span><span class="x-badge info">precision ${fmtPct(r.precision)}</span><span class="x-badge info">recall ${fmtPct(r.recall)}</span><span class="x-badge">${r.inference_ms} ms / image</span><span class="x-badge">${r.epochs_run} epochs · ${fmtDuration(r.train_seconds)}</span></div><p class="x-note" style="margin-top:8px">${escHtml(r.advice)} Scored on the ${escHtml(r.split)} images, which the model never saw while training.</p>`;
-  if(!openReports.has(j.id)) return summary+`<button class="x-btn" type="button" onclick="openReports.add('${j.id}');renderJobs()">Per-class results</button>`;
+  if(r.type==='violence') return violenceReport(j);
+  const summary=`<div class="x-counts">${verdictBadge(r)}</div><p class="tr-plain">On pictures it had not seen, it finds about <strong>${outOf100(r.recall)} of every 100</strong> objects, and about <strong>${outOf100(r.precision)} of every 100</strong> detections are right. ${escHtml(r.advice)}</p>`;
+  if(!openReports.has(j.id)) return summary+detailsButton(j,false);
+  const badges=`<div class="x-counts"><span class="x-badge info">mAP50 ${fmtPct(r.map50)}</span><span class="x-badge info">precision ${fmtPct(r.precision)}</span><span class="x-badge info">recall ${fmtPct(r.recall)}</span><span class="x-badge">${r.inference_ms} ms / image</span><span class="x-badge">${r.epochs_run} epochs · ${fmtDuration(r.train_seconds)}</span><span class="x-badge">${escHtml(j.base_model)} · ${j.imgsz}px</span></div>`;
   const rows=r.per_class.map(c=>`<tr><td>${escHtml(c.class)}</td><td>${fmtPct(c.precision)}</td><td>${fmtPct(c.recall)}</td><td>${fmtPct(c.map50)}</td><td>${escHtml(c.note||'')}</td></tr>`).join('');
-  return summary+`<div class="x-table-wrap tr-report"><table class="x-table"><thead><tr><th>Class</th><th>Precision</th><th>Recall</th><th>mAP50</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><p class="x-note" style="margin-top:6px">Precision: of the boxes it drew, how many were right. Recall: of the real objects, how many it found. mAP50: overall detection quality (higher is better).</p><button class="x-btn" type="button" onclick="openReports.delete('${j.id}');renderJobs()">Hide</button>`;
+  return summary+badges+`<div class="x-table-wrap tr-report"><table class="x-table"><thead><tr><th>Class</th><th>Precision</th><th>Recall</th><th>mAP50</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><p class="x-note" style="margin-top:6px">Precision: of the boxes it drew, how many were right. Recall: of the real objects, how many it found. mAP50: overall detection quality (higher is better).</p>${detailsButton(j,true)}`;
 }
 function deployForm(j){
   if(!openDeploy.has(j.id)) return '';
@@ -2586,17 +2650,20 @@ function deployForm(j){
 const JOB_BADGE={queued:'info',running:'warn',done:'ok',error:'bad',cancelled:''};
 function renderJobs(){
   const list=trainingData.jobs;
-  document.getElementById('tr-jobs').innerHTML=list.length?list.map(j=>{
+  const card=j=>{
     const actions=[];
     if(j.state==='queued'||j.state==='running') actions.push(`<button class="x-btn danger" type="button" onclick="cancelJob('${j.id}')">Cancel</button>`);
-    if(j.state==='done'&&j.has_weights&&!openDeploy.has(j.id)) actions.push(`<button class="x-btn primary" type="button" onclick="openDeploy.add('${j.id}');renderJobs()">Deploy</button>`);
+    if(j.state==='done'&&j.has_weights&&!openDeploy.has(j.id)) actions.push(`<button class="x-btn primary" type="button" onclick="openDeploy.add('${j.id}');renderJobs()">Use on cameras</button>`);
     if(j.state!=='queued'&&j.state!=='running') actions.push(`<button class="x-btn danger" type="button" onclick="deleteJob('${j.id}')">Delete</button>`);
-    return `<div class="x-card"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><h3>${escHtml(j.name)} <span class="x-badge ${JOB_BADGE[j.state]||''}">${escHtml(j.state)}</span></h3><div class="x-meta">${escHtml(j.dataset_name||j.dataset_id)} &middot; ${escHtml(j.type==='violence'?'violence model (X3D-M)':j.base_model)} &middot; ${j.epochs} epochs &middot; ${j.imgsz}px &middot; classes: ${escHtml(j.classes.join(', '))} &middot; ${fmtDateTime(j.created_at)}</div></div><div class="x-actions">${actions.join('')}</div></div>${jobProgress(j)}${j.state==='error'?`<pre class="x-meta" style="white-space:pre-wrap;margin:8px 0 0">${escHtml(j.error||'')}</pre>`:''}${jobReport(j)}${deployForm(j)}</div>`;
-  }).join(''):'<div class="placeholder">No training jobs yet.</div>';
+    return `<div class="x-card"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><h3>${escHtml(j.name)} <span class="x-badge ${JOB_BADGE[j.state]||''}">${escHtml(j.state)}</span></h3><div class="x-meta">Learned from ${escHtml(j.dataset_name||j.dataset_id)} &middot; ${j.type==='violence'?'fighting in videos':'spots: '+escHtml(j.classes.join(', '))} &middot; ${fmtDateTime(j.created_at)}</div></div><div class="x-actions">${actions.join('')}</div></div>${jobProgress(j)}${j.state==='error'?`<pre class="x-meta" style="white-space:pre-wrap;margin:8px 0 0">${escHtml(j.error||'')}</pre>`:''}${jobReport(j)}${deployForm(j)}</div>`;
+  };
+  // Running and waiting trainings stay in view; otherwise the newest result does.
+  const active=list.filter(j=>j.state==='queued'||j.state==='running'), now=active.length?active:list.slice(0,1);
+  foldList('tr-jobs',now,list.filter(j=>!now.includes(j)),card,'Past trainings');
 }
 async function loadJobs(){
   try{ trainingData.jobs=await api('/api/training/jobs'); renderJobs(); }
-  catch(e){ document.getElementById('tr-jobs').innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`; }
+  catch(e){ document.getElementById('tr-jobs-now').innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`; }
 }
 async function cancelJob(id){
   if(!confirm('Stop this training job?')) return;
@@ -2615,6 +2682,7 @@ async function deployJob(id){
   try{ await api(`/api/training/jobs/${id}/deploy`,{method:'POST',body:{model_id:model_id||undefined,name}}); openDeploy.delete(id); status.textContent='Deployed. It now runs on every camera.'; renderJobs(); loadCustomModels(); loadViolenceVersions(); }
   catch(e){ status.textContent=e.message; }
 }
+const openModels=new Set(); // detector cards with their settings unfolded
 async function loadCustomModels(){
   try{ trainingData.models=await api('/api/training/models'); }
   catch(e){ document.getElementById('tr-models').innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`; return; }
@@ -2622,10 +2690,10 @@ async function loadCustomModels(){
     const versions=m.versions.slice().reverse().map(v=>`<option value="${v.version}" ${v.version===m.active_version?'selected':''}>v${v.version} · mAP50 ${fmtPct(v.metrics&&v.metrics.map50)} · ${fmtDateTime(v.created_at)}</option>`).join('');
     const classes=m.classes.map(c=>`<label><input type="checkbox" ${m.alert_classes.includes(c)?'checked':''} onchange="setAlertClass('${escHtml(m.id)}')" data-model="${escHtml(m.id)}" value="${escHtml(c)}"> ${escHtml(c)}</label>`).join('');
     const rt=m.runtime||{};
-    const state=rt.state==='error'?`<span class="x-badge bad">could not load</span>`:rt.state==='loaded'?`<span class="x-badge ok">running on ${escHtml(String(rt.device||'').toUpperCase())}</span>`:m.enabled?'<span class="x-badge info">waiting for camera frames</span>':'<span class="x-badge">off</span>';
-    return `<div class="x-card tr-model"><div class="tr-head"><div><h3>${escHtml(m.name)} ${state}</h3><div class="x-meta">${m.versions.length} version${m.versions.length===1?'':'s'} &middot; classes: ${escHtml(m.classes.join(', '))}${rt.error?` &middot; ${escHtml(rt.error)}`:''}</div></div><span class="mod-switch"><input type="checkbox" ${m.enabled?'checked':''} aria-label="Run ${escHtml(m.name)}" onchange="updateCustomModel('${escHtml(m.id)}',{enabled:this.checked},this)"><i></i></span></div>
-      <div class="x-meta" style="margin-top:10px">Alert on:</div><div class="tr-classes">${classes}</div>
-      <div class="tr-settings"><label>Minimum score<input type="number" min="0.05" max="0.95" step="0.05" value="${m.threshold}" style="width:90px" onchange="updateCustomModel('${escHtml(m.id)}',{threshold:Number(this.value)},this)"></label><label>Active version<select onchange="updateCustomModel('${escHtml(m.id)}',{active_version:Number(this.value)},this)">${versions}</select></label><button class="x-btn danger" type="button" onclick="deleteCustomModel('${escHtml(m.id)}')">Delete detector</button></div></div>`;
+    const state=rt.state==='error'?`<span class="x-badge bad">could not load</span>`:!m.enabled?'<span class="x-badge">off</span>':rt.state==='loaded'?`<span class="x-badge ok">running on ${escHtml(String(rt.device||'').toUpperCase())}</span>`:'<span class="x-badge info">waiting for camera frames</span>';
+    return `<div class="x-card tr-model"><div class="tr-head"><div><h3>${escHtml(m.name)} ${state}</h3><div class="x-meta">Alerts on: ${escHtml(m.alert_classes.join(', ')||'nothing')}${rt.error?` &middot; ${escHtml(rt.error)}`:''}</div></div><span class="mod-switch"><input type="checkbox" ${m.enabled?'checked':''} aria-label="Run ${escHtml(m.name)}" onchange="updateCustomModel('${escHtml(m.id)}',{enabled:this.checked},this)"><i></i></span></div>
+      <details class="tr-more" style="margin:6px 0 0" ${openModels.has(m.id)?'open':''} ontoggle="openModels[this.open?'add':'delete']('${escHtml(m.id)}')"><summary>Settings</summary><div class="x-meta" style="margin-top:6px">Alert on:</div><div class="tr-classes">${classes}</div>
+      <div class="tr-settings"><label>Minimum score<input type="number" min="0.05" max="0.95" step="0.05" value="${m.threshold}" style="width:90px" onchange="updateCustomModel('${escHtml(m.id)}',{threshold:Number(this.value)},this)"></label><label>Active version<select onchange="updateCustomModel('${escHtml(m.id)}',{active_version:Number(this.value)},this)">${versions}</select></label><button class="x-btn danger" type="button" onclick="deleteCustomModel('${escHtml(m.id)}')">Delete detector</button></div></details></div>`;
   }).join(''):'<div class="placeholder">No detectors deployed yet.</div>';
 }
 async function loadViolenceVersions(){
@@ -2672,7 +2740,7 @@ function applyModules(list){
     const hide=!keys.some(moduleOn);
     const btn=document.querySelector(`.nav-tab[data-tab="${tab}"]`);
     if(btn) btn.classList.toggle('mod-off-hidden',hide);
-    if(hide&&isActiveTab(tab)) showDashTab('live',document.querySelector('.nav-tab'));
+    if(hide&&isActiveTab(tab)) showDashTab('live');
   }
   if(Array.isArray(list)&&document.getElementById('modules-modal').classList.contains('open')) renderModules(list);
 }
@@ -2718,7 +2786,8 @@ let socketInited=false;
 function initSocket(){
   if(socketInited) return; socketInited=true;
   document.addEventListener('pointerdown',unlockAlertAudio);
-  document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeModules(); });
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closeModules(); toggleNavMenu(false); } });
+  document.addEventListener('click',e=>{ if(!e.target.closest('#nav-menu')) toggleNavMenu(false); });
   renderSoundToggle();
   const socket=io({transports:['websocket'],reconnection:true,reconnectionDelay:500});
   socket.on('connect',()=>{ document.getElementById('conn-badge').textContent='Connected'; document.getElementById('conn-badge').className='conn-badge connected'; loadRecent(); loadStats(); });

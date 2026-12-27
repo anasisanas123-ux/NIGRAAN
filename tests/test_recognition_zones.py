@@ -44,6 +44,19 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(evidence.confirm('a',[(box,'S2')],1,now=1.2),[False])
         self.assertEqual(evidence.confirm('a',[(box,'S2')],1,now=4),[False])
 
+    def test_walking_face_is_confirmed_without_box_overlap(self):
+        steps = [[0,0,100,100],[110,0,210,100],[220,0,320,100]]
+        evidence = FaceEvidence()
+        self.assertEqual([evidence.confirm('a',[(b,'S1')],0,now=i*.2)[0] for i,b in enumerate(steps)],[False,False,True])
+        # A different name in between never helps either person.
+        evidence = FaceEvidence()
+        self.assertEqual([evidence.confirm('a',[(b,n)],0,now=i*.2)[0] for i,(b,n) in enumerate(zip(steps,('S1','S2','S1')))],[False]*3)
+        # Neither does the same name far away or at a very different size.
+        for jump in ([600,0,700,100],[60,0,300,240]):
+            evidence = FaceEvidence()
+            evidence.confirm('a',[(steps[0],'S1')],0,now=0); evidence.confirm('a',[(steps[0],'S1')],0,now=.2)
+            self.assertEqual(evidence.confirm('a',[(jump,'S1')],0,now=.4),[False])
+
     def test_crop_coordinates_and_deduplication(self):
         rec = ArcFaceRecognizer.__new__(ArcFaceRecognizer)
         rec.crop_times = {}; rec.app = Mock()
@@ -71,6 +84,11 @@ class ZoneTests(unittest.TestCase):
         self.assertEqual(len(self.store.get('a')['restricted']),1)
         restored = ZoneStore(self.settings,self.path)
         self.assertEqual(restored.get('a'),self.value)
+        for partial in ({}, {'zones': 'x'}, {'restricted': []}, {'recognition': None}):
+            before = restored.get('a')
+            with self.assertRaises(ValueError):
+                restored.save('a', partial)
+            self.assertEqual(restored.get('a'), before)
         restored.save('a',{'recognition':None,'restricted':[]})
         self.assertIsNone(self.settings.DETECTION_ZONE['a'])
 

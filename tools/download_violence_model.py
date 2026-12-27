@@ -1,4 +1,7 @@
 """Download the optional RWF-2000 X3D-M checkpoint into the ignored data folder."""
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
 
 import os
 import sys

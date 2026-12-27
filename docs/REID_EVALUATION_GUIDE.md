@@ -2,7 +2,7 @@
 
 ## Calibrate OSNet on held-out body crops
 
-`evaluate_reid.py` measures same-person and different-person OSNet cosine scores.
+`tools/evaluate_reid.py` measures same-person and different-person OSNet cosine scores.
 It does not change thresholds automatically because a threshold selected from
 the same data can overfit.
 
@@ -25,7 +25,7 @@ For a final estimate, reserve a separate test set from different recording
 sessions. Include unenrolled people to measure false accepts. Run:
 
 ```powershell
-venv\Scripts\python.exe evaluate_reid.py reid-validation
+venv\Scripts\python.exe tools/evaluate_reid.py reid-validation
 ```
 
 The report compares the configured same-camera and cross-camera thresholds with

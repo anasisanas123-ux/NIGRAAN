@@ -1,4 +1,8 @@
 """Verify the local gun/knife model, optionally against a supplied image."""
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
+
 import argparse
 import json
 

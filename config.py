@@ -202,7 +202,7 @@ VIOLENCE_MODEL_ALERT_COOLDOWN = 20.0
 # Separate local gun/knife detector; does not replace any existing model.
 WEAPON_MODEL_ENABLED = True
 WEAPON_MODEL_PATH = os.path.join(DATA_DIR, 'models', 'weapon_gun_knife_yolo11n.onnx')
-WEAPON_MODEL_THRESHOLDS = {'gun': 0.45, 'knife': 0.50}
+WEAPON_MODEL_THRESHOLDS = {'gun': 0.50, 'knife': 0.60}
 WEAPON_MODEL_INTERVAL = 0.5
 WEAPON_MODEL_CONFIRM_FRAMES = 2   # hits needed...
 WEAPON_MODEL_CONFIRM_WINDOW = 4   # ...among the last this many checks (about 2 s)

@@ -1,4 +1,7 @@
 """Evaluate a saved gait gallery with leave-one-out identity matching."""
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
 
 import argparse
 import json

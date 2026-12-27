@@ -4,6 +4,9 @@ Arrange a validation set as DATASET/<person_id>/*.jpg. Do not use the same
 frames for enrollment and validation. This evaluates the body descriptor and
 threshold behavior; it does not measure tracker ID switches or camera handoff.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
 
 import argparse
 import os

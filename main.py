@@ -1,11 +1,14 @@
-"""Default launcher for the multi-camera application."""
+"""Starts the NIGRAAN AI engine; the implementation lives in python_engine/."""
 
-from pathlib import Path
-import runpy
+import sys
 
+if sys.platform == "win32":
+    import ctypes
+
+    ctypes.windll.kernel32.SetDllDirectoryW(
+        r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.1\bin"
+    )
+from python_engine.runtime import main
 
 if __name__ == "__main__":
-    runpy.run_path(
-        str(Path(__file__).with_name("multi_camera.py")),
-        run_name="__main__",
-    )
+    main()

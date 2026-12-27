@@ -1,6 +1,6 @@
-import sys
 import os
-sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
 
 import cv2
 import time
@@ -354,7 +354,7 @@ def main():
         print("\nBuilding ArcFace embeddings...")
         from python_engine.arcface_builder import build_arcface_database
         build_arcface_database()
-        print("\nDone! Run python multi_camera.py to start detection.")
+        print("\nDone! Run python main.py to start detection.")
 
 
 if __name__ == "__main__":

@@ -98,6 +98,20 @@ app.post('/api/cross_camera', (req, res) => {
   res.json({ success: true });
 });
 
+// Unknown API addresses and unreadable JSON get a JSON error, not an HTML page.
+app.use('/api', (req, res) => {
+  res.status(404).json({ success: false, error: 'Unknown API address.' });
+});
+app.use('/api', (err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status || err.statusCode || 500;
+  if (status >= 500) console.error(err);
+  const error = err.type === 'entity.parse.failed' ? 'The request is not valid JSON.'
+    : err.type === 'entity.too.large' ? 'The request is too large.'
+    : status >= 500 ? 'Server error.' : err.message;
+  res.status(status).json({ success: false, error });
+});
+
 // serve dashboard
 app.get('/{*path}', (req, res) => {
   res.sendFile(path.join(__dirname, '../public/index.html'));

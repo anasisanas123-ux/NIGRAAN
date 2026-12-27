@@ -19,7 +19,7 @@ Controls in `config.py`:
 
 ```python
 WEAPON_MODEL_ENABLED = True
-WEAPON_MODEL_THRESHOLDS = {'gun': 0.55, 'knife': 0.60}
+WEAPON_MODEL_THRESHOLDS = {'gun': 0.50, 'knife': 0.60}
 WEAPON_MODEL_INTERVAL = 0.5
 WEAPON_MODEL_CONFIRM_FRAMES = 2
 WEAPON_MODEL_COOLDOWN = 20.0
@@ -31,8 +31,8 @@ to inspect readiness, per-camera detections, and recent review cues.
 Offline checks:
 
 ```powershell
-.\venv\Scripts\python.exe verify_weapon_model.py
-.\venv\Scripts\python.exe verify_weapon_model.py --image "C:\path\to\test-image.jpg"
+.\venv\Scripts\python.exe tools/verify_weapon_model.py
+.\venv\Scripts\python.exe tools/verify_weapon_model.py --image "C:\path\to\test-image.jpg"
 .\venv\Scripts\python.exe -m unittest discover -s tests -p test_weapon_detector.py -v
 ```
 
@@ -42,6 +42,6 @@ tuning thresholds. A displayed photograph can also trigger an object cue.
 
 To recreate the model file, download `best.pt` from the pinned source into
 `data/setup_cache/weapon_gun_knife_yolo11n.pt`, then run
-`.\venv\Scripts\python.exe prepare_weapon_model.py`. The preparation command uses
+`.\venv\Scripts\python.exe tools/prepare_weapon_model.py`. The preparation command uses
 restricted checkpoint loading and exports `data/models/weapon_gun_knife_yolo11n.onnx`.
 The running engine only loads that ONNX file and never downloads models at startup.

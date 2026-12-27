@@ -10,7 +10,10 @@ router.put('/:trackerId/resolve',  ctrl.resolveUnknown);
 router.post('/ingest', async (req, res) => {
   try {
     const Unknown = require('../models/Unknown');
-    const data    = req.body;
+    const data    = req.body || {};
+    if (typeof data.tracker_id !== 'string' || !data.tracker_id.trim()) {
+      return res.status(400).json({ success: false, error: 'tracker_id is required.' });
+    }
     await Unknown.findOneAndUpdate(
       { tracker_id: data.tracker_id },
       {

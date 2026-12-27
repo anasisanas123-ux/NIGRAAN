@@ -1,4 +1,8 @@
-﻿import sys, os, numpy as np
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
+
+import sys, os, numpy as np
 sys.path.insert(0, '.')
 
 emb_dir = 'data/embeddings'

@@ -49,7 +49,7 @@ restricted areas, expired-visitor alerts, and violence and weapon detection
 | Part | Technology |
 |---|---|
 | AI engine | Python 3.11, Flask (port 5001), OpenCV, PyTorch, ONNX Runtime GPU |
-| Models | InsightFace antelopev2, YOLOv8s + BoT-SORT, OSNet (torchreid), X3D-M (violence), YOLO11n (weapons), CLIP (appearance search) |
+| Models | InsightFace antelopev2, YOLOv8s + BoT-SORT, OSNet (torchreid), X3D-M (violence), YOLO11s (weapons), CLIP (appearance search) |
 | Dashboard | Node.js, Express, Socket.IO (port 3000) |
 | Database | MongoDB |
 
@@ -162,7 +162,7 @@ None of these change face recognition, Re-ID or tracking.
 
 | Location | Purpose |
 |---|---|
-| `main.py`, `multi_camera.py` | Compatibility launchers |
+| `main.py` | Starts the AI engine |
 | `config.py` | Camera, recognition and processing settings |
 | `python_engine/runtime.py` | Model composition and application lifecycle |
 | `python_engine/camera_stream.py`, `frame_buffer.py` | Unique captured frames, reconnects, bounded transport |
@@ -174,14 +174,14 @@ None of these change face recognition, Re-ID or tracking.
 | `dashboard/` | Express app and browser UI |
 | `tests/` | Automated offline regressions |
 | `scripts/` | Setup, model download, restart and diagnostic utilities |
-| `docs/` | Setup, recognition, behavior and evaluation guides; `docs/report/` has the project reference and viva guide PDFs |
+| `docs/` | Setup, recognition, behavior and evaluation guides; `docs/report/` has the project and viva guide, presentation, script and report corrections |
 | `models/` | OSNet Re-ID weights (downloaded by setup) |
 | `data/` | Persistent galleries, enrollment images, local models and logs |
 
-Root tools: `enroll_from_cctv.py`, `capture_from_cctv.py` and `check_embeddings.py`
-(command-line enrollment), `evaluate_faces.py`, `evaluate_reid.py` and
-`evaluate_gait.py` (evaluation), `download_violence_model.py`, `prepare_weapon_model.py`,
-`verify_weapon_model.py` and `verify_behavior_model.py` (optional models).
+Occasional-use scripts, run from the project folder: `tools/enroll_from_cctv.py`, `tools/capture_from_cctv.py` and `tools/check_embeddings.py`
+(command-line enrollment), `tools/evaluate_faces.py`, `tools/evaluate_reid.py` and
+`tools/evaluate_gait.py` (evaluation), `tools/download_violence_model.py`, `tools/prepare_weapon_model.py`,
+`tools/verify_weapon_model.py` and `tools/verify_behavior_model.py` (optional models).
 Earlier versions and removed legacy code are in the Git history.
 
 ## Camera performance
@@ -219,7 +219,7 @@ distant-person detection or increase false matches.
 node --test tests/alert-notifier.test.cjs tests/attendance.test.cjs tests/capture-camera.test.cjs tests/detection-log.test.cjs tests/student-deletion.test.cjs tests/student-enrollment.test.cjs tests/zone-editor.test.cjs
 ```
 
-Use [the CCTV guide](docs/CCTV_RECOGNITION_GUIDE.md) and `evaluate_faces.py` for
+Use [the CCTV guide](docs/CCTV_RECOGNITION_GUIDE.md) and `tools/evaluate_faces.py` for
 local recognition evaluation. Other guides are in [docs](docs/).
 See [performance notes](docs/PERFORMANCE_REFACTOR.md) for the live measurements,
 refactor details and validation limits.

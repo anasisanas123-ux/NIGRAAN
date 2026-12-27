@@ -3,6 +3,10 @@
 CSV columns: image,expected_id,group. Empty expected_id means unknown.
 Each image must contain one person; paths are relative to the CSV directory.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
+
 import argparse
 import csv
 import json

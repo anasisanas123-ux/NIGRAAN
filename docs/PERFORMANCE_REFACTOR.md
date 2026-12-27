@@ -1,7 +1,7 @@
 # Performance and project cleanup
 
 Existing model weights, identity thresholds, detection resolution and galleries
-are preserved. Start with `python main.py` or `python multi_camera.py` as before.
+are preserved. Start with `python main.py` as before.
 
 ## Changes
 

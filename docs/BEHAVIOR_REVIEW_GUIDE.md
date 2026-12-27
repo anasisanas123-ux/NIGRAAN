@@ -17,7 +17,7 @@ checkpoint explicitly:
 
 ```powershell
 pip install -r requirements.txt
-python download_violence_model.py
+python tools/download_violence_model.py
 ```
 
 The checkpoint is saved under `data/models/` (ignored by Git). Restart the
@@ -30,7 +30,7 @@ To check the installed dependencies and the existing checkpoint without opening
 cameras or starting the dashboard, run from the project directory:
 
 ```powershell
-.\venv\Scripts\python.exe verify_behavior_model.py
+.\venv\Scripts\python.exe tools/verify_behavior_model.py
 ```
 
 This runs one synthetic clip on CPU and checks that the model produces valid

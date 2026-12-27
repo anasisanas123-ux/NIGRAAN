@@ -82,9 +82,12 @@ function createTrainerManager({ env = process.env, logger = console } = {}) {
         fs.mkdirSync(logDir, { recursive: true });
         const log = fs.openSync(path.join(logDir, 'trainer_service.log'), 'a');
         child = spawn(python, ['-u', 'trainer_service.py'], {
-          cwd: P.ROOT_DIR, stdio: ['ignore', log, log], windowsHide: true,
+          // Windows ends ordinary child processes together with their parent. Detached,
+          // the trainer keeps running and a job survives a dashboard restart.
+          cwd: P.ROOT_DIR, stdio: ['ignore', log, log], windowsHide: true, detached: true,
           env: { ...process.env, TRAINER_HOST: '127.0.0.1', TRAINER_PORT: String(cfg.url.port || 5003) },
         });
+        child.unref();
         child.on('exit', code => { logger.warn(`Trainer stopped (exit ${code}). See data/logs/trainer_service.log`); child = null; });
         logger.log('Starting the custom detector trainer...');
       }

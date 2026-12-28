@@ -10,8 +10,8 @@ somewhat lower results on new cameras.
 | Face recognition | 60 people passing cameras, 4 recordings | 87% | 52 of 60 named | 0 wrong names |
 | Person detection | crowded office / lobby, two cameras | - | 95% / 91% | - |
 | Unknown-person IDs | same recordings, right ID when one is shown | 85% / 84% | 9 / 10 IDs for 7 people | - |
-| Weapons, video | 28 gun clips, 188 clips without a weapon | 91% | 21 of 28 | 13 of 188 |
-| Weapons, pictures | 366 gun/knife, 320 phones, wallets, cards | 84% | 275 of 366 | 16 of 320 |
+| Weapons, video | 28 gun clips, 188 clips without a weapon | 94% | 21 of 28 | 7 of 188 |
+| Weapons, pictures | 366 gun/knife, 320 phones, wallets, cards | 76% | 214 of 366 | 12 of 320 |
 | Violence, real CCTV | 35 fights, 45 normal videos | 95% | 31 of 35 | 0 of 45 |
 | Violence, acted | 187 acted fights, 90 calm clips | 81% | 135 of 187 | 2 of 90 |
 | Fire and smoke (installed version 2) | 22 fire/smoke, 118 other videos | 94% | 20 of 22 | 6 of 118 |
@@ -19,7 +19,7 @@ somewhat lower results on new cameras.
 
 ## Where it is still weak
 
-- Weapons: about 1 in 4 guns and knives is missed. Small knives far from the camera are
+- Weapons: 1 in 4 gun clips is missed, and in single pictures about 4 in 10 guns and knives. Small knives far from the camera are
   usually missed; in most of the staged stabbing clips even a person cannot see the knife,
   so those clips are not in the table.
 - Violence: slaps and pushes are missed most often (about 1 in 4 acted fights in total).
@@ -42,3 +42,16 @@ copies, and picks the alert level itself. A new detector trained only through th
 
 On 2,000 test pictures it judged 91% correctly. The installed version 2 is still better,
 so it was kept.
+
+## Weapon sensitivity (2026-12-29)
+
+The weapon rows above are the Normal setting (gun 0.35, knife 0.55). It was made stricter
+to halve the false alerts on video; the price is fewer knives found.
+
+| Setting | Gun clips found (28) | False, video (188) | Guns in pictures (85) | Knives in pictures (281) | False, pictures (320) | Pictures correct |
+|---|---|---|---|---|---|---|
+| Low | 17 | 3 | 60 | 127 | 6 | 73% |
+| Normal | 21 | 7 | 65 | 149 | 12 | 76% |
+| High (the earlier setting) | 21 | 13 | 65 | 210 | 16 | 84% |
+
+The levels were chosen on these same tests, so new footage may do slightly worse.

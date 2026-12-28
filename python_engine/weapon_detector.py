@@ -8,6 +8,8 @@ import time
 import cv2
 import numpy as np
 
+from python_engine.alert_feedback import new_alert_id
+
 
 class WeaponDetector:
     LABELS = ('gun', 'knife')
@@ -21,10 +23,14 @@ class WeaponDetector:
 
     def __init__(self, model_path, enabled=True, thresholds=None, interval=.5,
                  confirm_frames=2, cooldown=20., result_ttl=2., use_gpu=True,
-                 confirm_window=4, strong_score=None):
+                 confirm_window=4, strong_score=None, sensitivities=None):
         self.model_path = os.path.abspath(model_path)
         self.enabled = bool(enabled)
         self.thresholds = dict(thresholds or {'gun': .55, 'knife': .60})
+        # Alert levels behind the Low / Normal / High choice on the Live page.
+        self.sensitivities = {**{k: dict(v) for k, v in (sensitivities or {}).items()}, 'normal': dict(self.thresholds)}
+        self.on_alert = None  # called with (alert, frame, label, box) after an alert
+        self.ignore = None    # (camera, label, box) -> True for a spot the operator silenced
         self.interval = max(.2, float(interval))
         self.confirm_frames = max(2, int(confirm_frames))
         # An alert needs confirm_frames hits among the last confirm_window checks,
@@ -52,6 +58,11 @@ class WeaponDetector:
         self._error = None
         self._state = ('disabled' if not enabled else
                        'waiting_frames' if os.path.isfile(self.model_path) else 'weights_missing')
+
+    def set_sensitivity(self, level):
+        with self._condition:
+            self.thresholds = {**self.sensitivities['normal'], **self.sensitivities.get(level, {})}
+            self._streaks.clear()
 
     def preload(self):
         """Load the model in the background now, so the status is accurate before any camera connects."""
@@ -232,14 +243,18 @@ class WeaponDetector:
         return (abs(first[0] + first[2] - second[0] - second[2]) / 2 <= reach_x
                 and abs(first[1] + first[3] - second[1] - second[3]) / 2 <= reach_y)
 
-    def _record_result(self, camera_id, detections, captured_at, now=None):
+    def _record_result(self, camera_id, detections, captured_at, now=None, frame=None):
         now = time.monotonic() if now is None else float(now)
+        raised = []
         with self._condition:
             previous = self._cameras.get(camera_id, {})
             stale = now - captured_at > self.result_ttl
             gap = captured_at - previous.get('captured_at', captured_at) > self.result_ttl
             if stale:
                 detections = []
+            if self.ignore is not None:
+                detections = [item for item in detections
+                              if not self.ignore(camera_id, item['weapon_type'], item['box'])]
             confirmed = []  # only these are drawn on the video
             for label in self.LABELS:
                 key = (camera_id, label)
@@ -254,22 +269,28 @@ class WeaponDetector:
                 if not found:
                     continue
                 confirmed.extend(found)
-                score = max(item['confidence'] for item in found)
+                best = max(found, key=lambda item: item['confidence'])
+                score = best['confidence']
                 if now - self._last_alert.get(key, -float('inf')) < self.cooldown:
                     continue
                 self._last_alert[key] = now
-                self._alerts.append({
-                    'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                alert = {
+                    'id': new_alert_id(), 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                     'camera_id': camera_id, 'event_type': 'possible_weapon',
                     'weapon_type': label, 'score': round(score, 4), 'review_only': True,
                     'description': f'Possible {label} visible (score {score:.2f}). Review the camera footage.',
-                })
+                }
+                self._alerts.append(alert)
+                raised.append((alert, label, best['box']))
             self._cameras[camera_id] = {
                 'captured_at': captured_at, 'detections': confirmed,
                 'unconfirmed': len(detections) - len(confirmed),
                 'last_inference_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             }
             self._state, self._error = 'ready', None
+        if self.on_alert is not None and frame is not None:
+            for alert, label, box in raised:
+                self.on_alert(alert, frame, label, box)
 
     def annotate(self, camera_id, frame, now=None):
         now = time.monotonic() if now is None else float(now)
@@ -302,7 +323,7 @@ class WeaponDetector:
                 camera_id = next(iter(self._pending))
                 frame, captured_at, people = self._pending.pop(camera_id)
             try:
-                self._record_result(camera_id, self._infer(frame, people), captured_at)
+                self._record_result(camera_id, self._infer(frame, people), captured_at, frame=frame)
             except Exception as error:
                 with self._condition:
                     self._state, self._error = 'inference_error', f'{type(error).__name__}: {error}'
@@ -317,4 +338,5 @@ def create_default_weapon_detector(config):
         thresholds=config.WEAPON_MODEL_THRESHOLDS, interval=config.WEAPON_MODEL_INTERVAL,
         confirm_frames=config.WEAPON_MODEL_CONFIRM_FRAMES, cooldown=config.WEAPON_MODEL_COOLDOWN,
         confirm_window=getattr(config, 'WEAPON_MODEL_CONFIRM_WINDOW', 4),
-        strong_score=getattr(config, 'WEAPON_MODEL_STRONG_SCORE', None))
+        strong_score=getattr(config, 'WEAPON_MODEL_STRONG_SCORE', None),
+        sensitivities=getattr(config, 'WEAPON_MODEL_SENSITIVITY', None))

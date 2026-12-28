@@ -85,7 +85,15 @@ def metrics_at(probabilities, labels, threshold):
 
 def best_threshold(probabilities, labels):
     candidates = np.round(np.arange(0.2, 0.81, 0.05), 2)
-    return max(candidates, key=lambda t: (metrics_at(probabilities, labels, t)["f1"], -abs(t - 0.5)))
+    results = {t: metrics_at(probabilities, labels, t) for t in candidates}
+    best_f1 = max(r["f1"] for r in results.values())
+
+    def order(t):
+        calm = results[t]["confusion"]["fp"] + results[t]["confusion"]["tn"]
+        too_many = max(0.0, results[t]["confusion"]["fp"] / max(1, calm) - 0.05)
+        return -too_many, results[t]["f1"], -abs(t - 0.5)
+    # At most 1 in 20 calm clips may trigger, unless that would miss most fights.
+    return max([t for t in candidates if results[t]["f1"] >= 0.8 * best_f1], key=order)
 
 
 def video_verdict(f1):
@@ -115,6 +123,11 @@ def main(job_folder):
     clips = json.load(open(os.path.join(folder, "clips.json"), encoding="utf-8"))
     split = {name: [c for c in clips if c["split"] == name] for name in ("train", "val", "test")}
     eval_split = "test" if split["test"] else "val"
+    wrong = []
+    if job.get("use_normal") and job.get("normal_dir"):  # alerts the client marked as wrong: calm scenes
+        from python_engine.training.normal_pictures import wrong_violence_clips
+        wrong = wrong_violence_clips(job["normal_dir"])[-max(1, len(split["train"]) // 2):]
+        split["train"] += [{"file": os.path.abspath(path), "label": 0, "split": "train"} for path in wrong]
     workers = int(job.get("workers", 2))
     make = lambda items, train: DataLoader(ClipSet(folder, items, train), batch_size=int(job["batch"]),
                                            shuffle=train, num_workers=workers, pin_memory=device.type == "cuda",
@@ -195,7 +208,7 @@ def main(job_folder):
     }
     torch.save(checkpoint, os.path.join(job_folder, "best.pt"))
     report = {
-        "type": "violence", "split": eval_split, **final, "baseline": baseline,
+        "type": "violence", "normal_pictures": {"footage": 0, "wrong_alerts": len(wrong)}, "split": eval_split, **final, "baseline": baseline,
         "improvement_f1": round(final["f1"] - baseline["f1"], 4), "verdict": level, "advice": advice,
         "best_epoch": best["epoch"], "epochs_run": len(progress["history"]),
         "train_seconds": round(time.monotonic() - started), "eval_clips": int(len(labels)),

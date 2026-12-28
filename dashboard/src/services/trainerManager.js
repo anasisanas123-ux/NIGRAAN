@@ -75,8 +75,9 @@ function createTrainerManager({ env = process.env, logger = console } = {}) {
       if (await healthy()) return true;
       if (cfg.remote) throw Object.assign(new Error(`The remote trainer at ${cfg.url.host} is not reachable.`), { statusCode: 503 });
       if (!child) {
+        // pythonw: with python.exe Windows opens a console window, and closing it ends the training.
         const python = process.platform === 'win32'
-          ? path.join(P.ROOT_DIR, 'venv', 'Scripts', 'python.exe')
+          ? path.join(P.ROOT_DIR, 'venv', 'Scripts', 'pythonw.exe')
           : path.join(P.ROOT_DIR, 'venv', 'bin', 'python');
         const logDir = path.join(P.DATA_DIR, 'logs');
         fs.mkdirSync(logDir, { recursive: true });

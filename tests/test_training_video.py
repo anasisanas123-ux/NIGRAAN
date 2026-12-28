@@ -83,8 +83,10 @@ class ViolenceMetricTests(unittest.TestCase):
         m = metrics_at(probabilities, labels, .5)
         self.assertEqual(m['confusion'], {'tp': 2, 'fp': 1, 'fn': 1, 'tn': 2})
         self.assertAlmostEqual(m['f1'], 0.6667, places=3)
-        # 0.25 and 0.30 tie on F1; the one nearer 0.5 is preferred
-        self.assertEqual(best_threshold(probabilities, labels), 0.3)
+        # 0.30 finds one more fight but one of three calm clips triggers; no false alarm is preferred
+        self.assertEqual(best_threshold(probabilities, labels), 0.65)
+        # without a false alarm to avoid, equal results go to the level nearest 0.5
+        self.assertEqual(best_threshold(np.array([.9, .8, .1, .1]), np.array([1, 1, 0, 0])), 0.5)
 
 
 class FakeClassifier:

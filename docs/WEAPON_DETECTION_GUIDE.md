@@ -19,7 +19,8 @@ Controls in `config.py`:
 
 ```python
 WEAPON_MODEL_ENABLED = True
-WEAPON_MODEL_THRESHOLDS = {'gun': 0.35, 'knife': 0.40}
+WEAPON_MODEL_THRESHOLDS = {'gun': 0.35, 'knife': 0.55}  # Normal
+WEAPON_MODEL_SENSITIVITY = {'low': {'gun': 0.45, 'knife': 0.60}, 'high': {'gun': 0.35, 'knife': 0.40}}
 WEAPON_MODEL_INTERVAL = 0.5
 WEAPON_MODEL_CONFIRM_FRAMES = 2   # hits needed, in about the same place...
 WEAPON_MODEL_CONFIRM_WINDOW = 4   # ...among the last 4 checks
@@ -81,3 +82,13 @@ expect slightly lower results on new footage. Small knives far from the camera a
 still mostly missed. For fewer false alerts raise the thresholds to 0.45 / 0.50.
 To go back, copy the `.v7.onnx`, `.v7.pt` and `.v7.json` files over the installed
 ones and restore 0.50 / 0.55 in `config.py`.
+
+## Sensitivity (2026-12-29)
+
+The thresholds in the version 8 table are now the **High** setting. **Normal** is gun
+0.35 / knife 0.55 and **Low** is gun 0.45 / knife 0.60, chosen on the Live page.
+
+| | Low | Normal | High |
+|---|---|---|---|
+| Gun video clips with an alert (28) | 17 | 21 | 21 |
+| False alerts, 188 clips without a weapon | 3 | 7 | 13 |

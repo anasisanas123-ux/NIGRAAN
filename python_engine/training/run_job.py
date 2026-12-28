@@ -106,6 +106,24 @@ def best_threshold(results, default=0.5):
         return default
 
 
+MAX_FALSE_SHARE = 0.01   # at most 1 in 100 normal pictures may trigger
+MIN_NORMAL = 50          # fewer normal pictures than this say nothing about false alerts
+
+
+def limit_false_alerts(threshold, normal_scores, highest=0.70):
+    """Raise the alert score until at most 1 in 100 normal pictures would trigger.
+
+    normal_scores: the best score on each validation picture that shows nothing.
+    Without enough of them the balanced score is raised by a fixed step, because
+    nobody has checked how the detector behaves when there is nothing to see.
+    """
+    if len(normal_scores) < MIN_NORMAL:
+        return round(min(highest, max(threshold + 0.10, 0.40)), 2), False
+    allowed = int(len(normal_scores) * MAX_FALSE_SHARE)
+    worst = sorted(normal_scores, reverse=True)[allowed]  # this one must stay below
+    return round(min(highest, max(threshold, float(worst) + 0.01)), 2), True
+
+
 def picture_accuracy(found, expected):
     """Plain accuracy: was each picture judged correctly (something there / nothing there)?
 
@@ -129,6 +147,30 @@ def split_dirs(data_yaml, split):
     value = data.get(split) or []
     return data, [p if os.path.isabs(p) else os.path.normpath(os.path.join(root, p))
                   for p in ([value] if isinstance(value, str) else value)]
+
+
+def with_normal_pictures(job, job_folder, data_yaml):
+    """Adds the client's own normal footage and wrong alerts to the training pictures."""
+    if not job.get("use_normal") or not job.get("normal_dir"):
+        return data_yaml, {}
+    try:
+        import yaml
+        from python_engine.training.normal_pictures import add_normal_pictures
+        data, train = split_dirs(data_yaml, "train")
+        extra = os.path.join(job_folder, "normal")
+        added = add_normal_pictures(job["normal_dir"], job["classes"], extra, sum(len(os.listdir(d)) for d in train))
+        if not sum(added.values()):
+            return data_yaml, added
+        splits = {s: split_dirs(data_yaml, s)[1] for s in ("val", "test") if data.get(s)}
+        data.pop("path", None)
+        data.update(splits, train=train + [os.path.join(extra, "images")])
+        path = os.path.join(job_folder, "data_normal.yaml")
+        with open(path, "w", encoding="utf-8") as handle:
+            yaml.safe_dump(data, handle, sort_keys=False)
+        return path, added
+    except Exception as error:  # extra pictures are a bonus, never a reason to fail
+        print(f"[normal pictures] not used: {type(error).__name__}: {error}", flush=True)
+        return data_yaml, {}
 
 
 def training_yaml(job, job_folder):
@@ -176,6 +218,7 @@ def main(job_folder):
     if device == 0 and batch > 8 and torch.cuda.mem_get_info()[0] < 5.5e9:
         batch = 8  # the live cameras are using the same graphics card
     data_yaml, copies = training_yaml(job, job_folder)
+    data_yaml, normal = with_normal_pictures(job, job_folder, data_yaml)
     model = YOLO(os.path.join(job["models_dir"], job["base_model"]))
     started = time.monotonic()
     last_write = [0.0]
@@ -241,11 +284,17 @@ def main(job_folder):
                  verbose=False, project=job_folder, name="eval", exist_ok=True)
     # The alert score is chosen on the validation pictures and then judged on the test pictures.
     threshold = best_threshold(trained.val(split="val", **check))
+    val_scores, val_expected = picture_scores(trained, job, "val", device)
+    threshold, measured = limit_false_alerts(threshold, [s for s, e in zip(val_scores, val_expected) if not e])
     results = trained.val(split=split, **check)
     report = evaluation_report(results, names, split)
     report["suggested_threshold"] = threshold
+    report["false_alert_limit"] = measured  # False: too few normal pictures to measure it
     report["camera_copies"] = copies
-    report.update(check_pictures(trained, job, split, threshold, device))
+    report["normal_pictures"] = normal
+    scores, expected = picture_scores(trained, job, split, device)
+    report.update(picture_accuracy([s >= threshold for s in scores], expected))
+    report["trial"] = normal_trial(trained, job, threshold, device)
     report["train_seconds"] = round(time.monotonic() - started)
     report["epochs_run"] = len(progress["history"])
     write_json(os.path.join(job_folder, "report.json"), report)
@@ -253,19 +302,45 @@ def main(job_folder):
     write_progress(progress_path, progress)
 
 
-def check_pictures(model, job, split, threshold, device, limit=2000):
+def best_scores(result, names):
+    """{class: best score} on one picture."""
+    best = {}
+    for cls, score in zip(result.boxes.cls.tolist(), result.boxes.conf.tolist()):
+        name = names[int(cls)] if int(cls) < len(names) else str(int(cls))
+        best[name] = max(best.get(name, 0.0), float(score))
+    return best
+
+
+def picture_scores(model, job, split, device, limit=2000):
+    """(best score of anything found, whether something is really there) for each picture."""
     from python_engine.training.camera_copies import IMAGE_TYPES, label_path
     import random
     pictures = sorted(os.path.join(folder, name) for folder in split_dirs(job["data_yaml"], split)[1]
                       for name in os.listdir(folder) if name.lower().endswith(IMAGE_TYPES))
     random.Random(0).shuffle(pictures)
-    found, expected = [], []
+    scores, expected = [], []
     for path in pictures[:limit]:
         labels = label_path(path)
-        result = model.predict(path, conf=threshold, imgsz=int(job["imgsz"]), device=device, verbose=False)[0]
-        found.append(len(result.boxes) > 0)
+        result = model.predict(path, conf=0.05, imgsz=int(job["imgsz"]), device=device, verbose=False)[0]
+        scores.append(max(best_scores(result, job["classes"]).values(), default=0.0))
         expected.append(os.path.isfile(labels) and os.path.getsize(labels) > 0)
-    return picture_accuracy(found, expected)
+    return scores, expected
+
+
+def normal_trial(model, job, threshold, device):
+    """How often the finished detector would alert on normal footage it never learned from."""
+    if not job.get("use_normal") or not job.get("normal_dir"):
+        return None
+    try:
+        from python_engine.custom_detectors import default_alert_classes
+        from python_engine.training.normal_pictures import split_footage, trial_run
+        alert_on = default_alert_classes(job["classes"]) or list(job["classes"])
+        return trial_run(lambda path: best_scores(model.predict(
+            path, conf=0.05, imgsz=int(job["imgsz"]), device=device, verbose=False)[0], job["classes"]),
+            split_footage(job["normal_dir"])[1], threshold, alert_on)
+    except Exception as error:
+        print(f"[trial run] skipped: {type(error).__name__}: {error}", flush=True)
+        return None
 
 
 if __name__ == "__main__":

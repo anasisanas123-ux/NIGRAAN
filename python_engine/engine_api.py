@@ -26,6 +26,8 @@ from python_engine.recorder import create_default_recorder
 from python_engine.exam_monitor import create_default_exam_monitor
 from python_engine.restricted_monitor import RestrictedAreaMonitor
 from python_engine.module_settings import ModuleSettings
+from python_engine.alert_feedback import AlertFeedback
+from python_engine.normal_footage import NormalFootage
 
 
 app = Flask(__name__)
@@ -111,6 +113,45 @@ module_settings.on_change(_apply_module)
 
 CUSTOM_PREFIX = "custom:"
 
+# Alert pictures, "wrong alert" marks, ignored spots and sensitivities.
+alert_feedback = AlertFeedback(os.path.join(config.DATA_DIR, "alert_feedback"))
+_SENSITIVE = {"weapon": weapon_detector, "violence": violence_classifier, "rapid_movement": behavior_monitor}
+
+
+def _apply_sensitivity(key):
+    level = alert_feedback.sensitivity(key)
+    if key.startswith(CUSTOM_PREFIX):
+        custom_detectors.set_sensitivity(key[len(CUSTOM_PREFIX):], level)
+    else:
+        _SENSITIVE[key].set_sensitivity(level)
+
+
+def _connect_alert_feedback():
+    weapon_detector.on_alert = lambda alert, frame, label, box: alert_feedback.save(
+        alert, "weapon", frame, label=label, box=box)
+    weapon_detector.ignore = lambda camera, label, box: alert_feedback.ignored(camera, "weapon", label, box)
+    custom_detectors.on_alert = lambda model_id, alert, frame, label, box: alert_feedback.save(
+        alert, CUSTOM_PREFIX + model_id, frame, label=label, box=box)
+    custom_detectors.ignore = lambda camera, model_id, label, box: alert_feedback.ignored(
+        camera, CUSTOM_PREFIX + model_id, label, box)
+    violence_classifier.on_alert = lambda alert, clip: alert_feedback.save(alert, "violence", clip[-1], clip=clip)
+    for key in list(_SENSITIVE) + [CUSTOM_PREFIX + m["id"] for m in custom_detectors.list_models()]:
+        _apply_sensitivity(key)
+
+
+_connect_alert_feedback()
+
+
+def _latest_frame(cam_id):
+    """The newest camera picture, or None when the camera is offline."""
+    with lock:
+        frame = raw_feeds.get(cam_id)
+        fresh = time.time() - camera_state.get(cam_id, {}).get("updated_epoch", 0) <= 5
+    return frame if fresh else None
+
+
+normal_footage = NormalFootage(os.path.join(config.DATA_DIR, "normal_footage"), _latest_frame)
+
 
 def _modules_list():
     """Feature switches, then one switch per trained detector (added automatically)."""
@@ -122,7 +163,108 @@ def _modules_list():
             "description": f"Trained detector. Alerts on: {alerts}.",
             "enabled": bool(model.get("enabled")), "parent": "custom_detectors",
         })
+    for item in items:
+        if item["key"] in _SENSITIVE or item["key"].startswith(CUSTOM_PREFIX):
+            item["sensitivity"] = alert_feedback.sensitivity(item["key"])
     return items
+
+
+@app.route("/sensitivity", methods=["PUT"])
+def sensitivity():
+    """{"weapon": "low", "custom:<id>": "high", ...}; returns the modules list."""
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to change the sensitivity."}, 403
+    changes = request.get_json(silent=True)
+    known = set(_SENSITIVE) | {CUSTOM_PREFIX + m["id"] for m in custom_detectors.list_models()}
+    try:
+        if not isinstance(changes, dict) or not changes:
+            raise ValueError("Send the detectors to change, for example {\"weapon\": \"low\"}.")
+        for key, level in changes.items():
+            if key not in known:
+                raise ValueError(f"Unknown detector: {key}")
+            if level not in ("low", "normal", "high"):
+                raise ValueError("Sensitivity must be low, normal or high.")
+        for key, level in changes.items():
+            alert_feedback.set_sensitivity(key, level)
+            _apply_sensitivity(key)
+        return {"success": True, "data": _modules_list()}
+    except ValueError as error:
+        return {"success": False, "error": str(error)}, 400
+    except OSError:
+        return {"success": False, "error": "Could not save the sensitivity."}, 500
+
+
+@app.route("/alert-feedback", methods=["GET", "DELETE"])
+def alert_feedback_summary():
+    if request.method == "DELETE":
+        if not _is_local_request():
+            return {"success": False, "error": "Use the local dashboard to delete alert pictures."}, 403
+        alert_feedback.clear()
+    return {"success": True, "data": alert_feedback.summary()}
+
+
+@app.route("/alert-feedback/<alert_id>", methods=["POST"])
+def mark_alert(alert_id):
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to mark alerts."}, 403
+    body = request.get_json(silent=True) or {}
+    try:
+        return {"success": True, "data": alert_feedback.mark(
+            alert_id, body.get("wrong", True), body.get("ignore_spot", False))}
+    except KeyError:
+        return {"success": False, "error": "This alert is no longer stored."}, 404
+    except ValueError as error:
+        return {"success": False, "error": str(error)}, 400
+    except OSError:
+        return {"success": False, "error": "Could not save your answer."}, 500
+
+
+@app.route("/alert-feedback/<alert_id>/picture")
+def alert_picture(alert_id):
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to see alert pictures."}, 403
+    path = alert_feedback.picture(alert_id)
+    if not path:
+        return {"success": False, "error": "No picture was kept for this alert."}, 404
+    with open(path, "rb") as handle:
+        return Response(handle.read(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/ignored-spots/<spot_id>", methods=["DELETE"])
+def ignored_spot(spot_id):
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to change ignored spots."}, 403
+    try:
+        alert_feedback.remove_spot(spot_id)
+        return {"success": True, "data": alert_feedback.summary()}
+    except KeyError:
+        return {"success": False, "error": "This spot is already removed."}, 404
+    except OSError:
+        return {"success": False, "error": "Could not save the ignored spots."}, 500
+
+
+@app.route("/normal-footage", methods=["GET", "DELETE"])
+@app.route("/normal-footage/<cam_id>/<action>", methods=["POST"])
+def normal_footage_control(cam_id=None, action=None):
+    if request.method != "GET" and not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to record footage."}, 403
+    try:
+        if request.method == "DELETE":
+            normal_footage.clear()
+        elif request.method == "POST":
+            if cam_id not in config.CAMERA_SOURCES:
+                return {"success": False, "error": "Unknown camera."}, 404
+            if action == "start":
+                normal_footage.start(cam_id, (request.get_json(silent=True) or {}).get("minutes", 10))
+            elif action == "stop":
+                normal_footage.stop(cam_id)
+            else:
+                return {"success": False, "error": "Unknown action."}, 404
+        return {"success": True, "data": normal_footage.status()}
+    except ValueError as error:
+        return {"success": False, "error": str(error)}, 400
+    except OSError:
+        return {"success": False, "error": "Could not save the footage."}, 500
 
 
 @app.route("/modules", methods=["GET", "PUT"])
@@ -209,6 +351,7 @@ def custom_model(model_id):
     try:
         if request.method == "DELETE":
             custom_detectors.delete_model(model_id)
+            alert_feedback.forget_detector(CUSTOM_PREFIX + model_id)
             return {"success": True}
         return {"success": True, "data": custom_detectors.update_model(model_id, request.get_json(silent=True))}
     except KeyError:
@@ -841,6 +984,7 @@ def behavior_alerts():
         + custom_detectors.snapshot()
         + visitor_watchlist.snapshot() + exam_monitor.snapshot() + restricted_monitor.snapshot()
     )
+    alerts = [{**item, "feedback": alert_feedback.describe(item["id"])} if item.get("id") else item for item in alerts]
     alerts.sort(key=lambda item: item.get("timestamp", ""), reverse=True)
     return {
         "status": "ok",

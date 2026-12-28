@@ -323,6 +323,7 @@ class BehaviorTests(unittest.TestCase):
         zones = [{'id': 'door', 'name': 'Door', 'box': [0, 0, 1, 1], 'dwell_seconds': 1}]
         monitor.update('cam_a', [{'tracker_id': '1', 'bbox': [10, 10, 30, 30]}], (200, 200), zones, now=0)
         monitor.update('cam_a', [{'tracker_id': '1', 'bbox': [100, 10, 120, 30]}], (200, 200), zones, now=1)
+        monitor.update('cam_a', [{'tracker_id': '1', 'bbox': [175, 10, 195, 30]}], (200, 200), zones, now=2)
         types = {alert['event_type'] for alert in monitor.snapshot()}
         self.assertEqual(types, {'restricted_area_entry', 'extended_zone_dwell', 'rapid_movement'})
 

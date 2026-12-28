@@ -41,6 +41,8 @@ import config  # noqa: E402
 from flask import Flask, request, send_file  # noqa: E402
 
 from python_engine.training.dataset import DatasetError, import_dataset  # noqa: E402
+from python_engine.custom_detectors import default_alert_classes  # noqa: E402
+from python_engine.training import normal_pictures  # noqa: E402
 from python_engine.training.video_dataset import import_video_dataset  # noqa: E402
 
 TRAINING_DIR = os.path.join(config.DATA_DIR, "training")
@@ -139,7 +141,7 @@ def health():
     with lock:
         busy = next(iter(processes), None)
     return {"ready": True, "device": device, "busy_job": busy, "base_models": base_models(),
-            "image_sizes": list(IMAGE_SIZES)}
+            "image_sizes": list(IMAGE_SIZES), "normal": normal_pictures.available(config.DATA_DIR)}
 
 
 # ------------------------------------------------------------------ datasets
@@ -155,7 +157,8 @@ def list_datasets():
         for entry in sorted(os.listdir(DATASETS_DIR), reverse=True):
             report = read_json(os.path.join(DATASETS_DIR, entry, "report.json"))
             if report:
-                items.append({"id": entry, "state": "ready", "type": "detection", **report})
+                items.append({"id": entry, "state": "ready", "type": "detection", **report,
+                              "normal_is_safe": normal_is_safe(report.get("classes"))})
     with lock:
         pending = [{"id": key, **value} for key, value in imports.items()]
     return pending + items
@@ -280,6 +283,10 @@ def set_status(job_id, **status):
     write_json(path, {**read_json(path, {}), **status})
 
 
+def normal_is_safe(classes):
+    return bool(classes) and set(default_alert_classes(classes)) == set(classes)
+
+
 @app.post("/jobs")
 def create_job():
     body = request.get_json(silent=True) or {}
@@ -318,6 +325,12 @@ def create_job():
         "imgsz": imgsz, "batch": batch, "patience": max(10, epochs // 4), "workers": 2,
         "models_dir": MODELS_DIR, "created_at": now_iso(), "type": kind, "dataset_dir": folder,
     }
+    # Footage of an ordinary day only shows "nothing" for detectors of unusual things. A
+    # hard hat detector would unlearn hard hats from it, so there it must be asked for.
+    use_normal = body.get("use_normal")
+    if not isinstance(use_normal, bool):
+        use_normal = violence or normal_is_safe(report["classes"])
+    job.update(use_normal=use_normal, normal_dir=config.DATA_DIR)
     if violence:
         job.update(base_checkpoint=VIOLENCE_CHECKPOINT, patience=4,
                    baseline_threshold=float(getattr(config, "VIOLENCE_MODEL_THRESHOLD", 0.4)))

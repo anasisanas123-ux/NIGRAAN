@@ -355,6 +355,10 @@ def import_dataset(zip_path, dest, name, max_bytes=8 << 30, max_files=300_000, s
             raise DatasetError("The validation split is empty. Add images to the val/valid folder.")
         if report["images"] < MIN_IMAGES:
             warnings.append(f"Only {report['images']} images. Aim for at least a few hundred for a reliable detector.")
+        if report["background_images"] < 0.20 * report["images"]:
+            warnings.append(f"Only {report['background_images']} of {report['images']} pictures show nothing to detect. "
+                            "A detector that has seen few normal pictures raises many false alerts. Aim for about "
+                            "a third, or record normal footage in step 2.")
         for cls, count in report["boxes_per_class"].items():
             if count == 0:
                 warnings.append(f"Class '{cls}' has no labelled boxes; the detector cannot learn it.")

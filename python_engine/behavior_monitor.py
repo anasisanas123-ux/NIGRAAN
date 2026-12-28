@@ -19,6 +19,15 @@ class BehaviorMonitor:
         self._track_ttl = float(track_ttl)
         self._cooldown = float(cooldown)
         self._last_alert = {}
+        self._fast_steps = self.FAST_STEPS["normal"]
+
+    # Fast steps needed one after the other. One alone is usually a box that jumped,
+    # for example when a person leans or half of the body becomes visible.
+    FAST_STEPS = {"low": 3, "normal": 2, "high": 1}
+
+    def set_sensitivity(self, level):
+        with self._lock:
+            self._fast_steps = self.FAST_STEPS[level]
 
     @staticmethod
     def _bbox(detection):
@@ -97,11 +106,17 @@ class BehaviorMonitor:
                             body_lengths_per_second = math.hypot(
                                 center_x_px - previous[0], center_y_px - previous[1]
                             ) / max((body_height + previous[3]) * 0.5, 1.0) / elapsed
-                            if body_lengths_per_second >= 3.2:
+                            # A box that changes height a lot did not move, it was redrawn.
+                            same_shape = 0.7 <= body_height / previous[3] <= 1.43
+                            fast = body_lengths_per_second >= 3.2 and same_shape
+                            state["fast_steps"] = state.get("fast_steps", 0) + 1 if fast else 0
+                            if state["fast_steps"] >= self._fast_steps:
                                 self._emit(
                                     cam_id, track_id, "rapid_movement",
                                     "Rapid movement cue; review the footage for context.", now,
                                 )
+                        else:
+                            state["fast_steps"] = 0
                         state["position"] = (center_x_px, center_y_px, now, body_height)
                 else:
                     state["position"] = (center_x_px, center_y_px, now, body_height)

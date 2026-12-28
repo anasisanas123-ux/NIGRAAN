@@ -4,8 +4,9 @@ safety vests, ID cards, smoke ...), running live on every camera.
 Each deployed detector keeps all its versions, so a bad retrain can be rolled
 back. The choice of which classes raise an alert (e.g. "no_helmet" but not
 "helmet") is made per detector. Like the gun/knife detector, an alert needs
-the class in 2 of the last 4 checks of a camera, or one very confident hit,
-and the same alert is not repeated within the cooldown.
+the class in 2 of the last 4 checks of a camera (one check alone never alerts),
+and the same alert is not repeated within the cooldown. A Low / Normal / High
+sensitivity moves the alert score and the number of checks needed.
 
 Layout under data/custom_models/:
     registry.json
@@ -22,6 +23,8 @@ import time
 from collections import deque
 
 import cv2
+
+from python_engine.alert_feedback import new_alert_id
 
 ALERT_WORDS = ("no", "head", "not", "without", "missing", "gun", "pistol", "rifle", "knife", "weapon",
                "fire", "smoke", "flame", "fight", "violence")
@@ -43,13 +46,19 @@ def _now_iso():
 
 
 class CustomDetectors:
-    def __init__(self, folder, interval=1.0, confirm=2, window=4, cooldown=30.0, strong_score=0.85,
+    def __init__(self, folder, interval=1.0, confirm=2, window=4, cooldown=30.0, strong_score=None,
                  result_ttl=2.5, use_gpu=True):
         self.folder = folder
         self.incoming = os.path.join(folder, "_incoming")
         self.registry_path = os.path.join(folder, "registry.json")
         self.interval, self.confirm, self.window = float(interval), int(confirm), int(window)
-        self.cooldown, self.strong_score, self.result_ttl = float(cooldown), float(strong_score), float(result_ttl)
+        self.cooldown, self.result_ttl = float(cooldown), float(result_ttl)
+        # Optional: one hit this confident alerts at once. Off, because a detector trained
+        # on few pictures can be very sure and still wrong.
+        self.strong_score = float("inf") if strong_score is None else float(strong_score)
+        self._levels = {}      # model_id -> "low" | "high" (normal when missing)
+        self.on_alert = None   # called with (model_id, alert, frame, label, box) after an alert
+        self.ignore = None     # (camera, model_id, label, box) -> True for a silenced spot
         self.use_gpu = use_gpu
         self.enabled = True
         self._lock = threading.Condition()
@@ -184,6 +193,22 @@ class CustomDetectors:
             self._forget(model_id)
             return json.loads(json.dumps(updated))
 
+    def set_sensitivity(self, model_id, level):
+        with self._lock:
+            if model_id not in self._models:
+                raise KeyError(model_id)
+            self._levels[model_id] = level
+            self._forget(model_id)
+
+    def rule(self, model):
+        """(alert score, checks needed, checks looked at) for a detector at its sensitivity."""
+        level = self._levels.get(model["id"], "normal")
+        if level == "low":
+            return min(0.95, model["threshold"] + 0.10), self.confirm + 1, self.window + 1
+        if level == "high":
+            return max(0.05, model["threshold"] - 0.10), self.confirm, self.window
+        return model["threshold"], self.confirm, self.window
+
     def delete_model(self, model_id):
         with self._lock:
             if model_id not in self._models:
@@ -191,6 +216,7 @@ class CustomDetectors:
             del self._models[model_id]
             self._save_registry()
             self._loaded.pop(model_id, None)
+            self._levels.pop(model_id, None)
             self._forget(model_id)
         shutil.rmtree(os.path.join(self.folder, model_id), ignore_errors=True)
 
@@ -252,7 +278,7 @@ class CustomDetectors:
                     continue
                 version = next((v for v in model["versions"] if v["version"] == model["active_version"]), {})
                 try:
-                    result = yolo.predict(frame, conf=model["threshold"], imgsz=version.get("imgsz", 640),
+                    result = yolo.predict(frame, conf=self.rule(model)[0], imgsz=version.get("imgsz", 640),
                                           device=0 if self._device == "gpu" else "cpu",
                                           half=self._device == "gpu", verbose=False)[0]
                 except Exception as error:
@@ -267,10 +293,13 @@ class CustomDetectors:
                         x1, y1, x2, y2 = box
                         detections.append({"label": model["classes"][cls], "confidence": round(float(score), 4),
                                            "box": [x1 / width, y1 / height, x2 / width, y2 / height]})
-                self.record(camera_id, model, detections, captured_at)
+                self.record(camera_id, model, detections, captured_at, frame=frame)
 
-    def record(self, camera_id, model, detections, captured_at, now=None):
+    def record(self, camera_id, model, detections, captured_at, now=None, frame=None):
         now = time.monotonic() if now is None else float(now)
+        raised = []
+        if self.ignore is not None:
+            detections = [d for d in detections if not self.ignore(camera_id, model["id"], d["label"], d["box"])]
         with self._lock:
             key = (camera_id, model["id"])
             previous = self._results.get(key)
@@ -279,25 +308,32 @@ class CustomDetectors:
                     self._history.pop(history_key, None)  # camera gap: start counting again
             self._results[key] = {"captured_at": captured_at, "detections": detections,
                                   "alert_classes": list(model["alert_classes"]), "name": model["name"]}
+            _score, confirm, window = self.rule(model)
             for label in model["alert_classes"]:
                 found = [d for d in detections if d["label"] == label]
-                history = self._history.setdefault((camera_id, model["id"], label), deque(maxlen=self.window))
+                history = self._history.setdefault((camera_id, model["id"], label), deque(maxlen=window))
                 history.append(bool(found))
                 if not found:
                     continue
-                score = max(d["confidence"] for d in found)
-                if sum(history) < self.confirm and score < self.strong_score:
+                best = max(found, key=lambda d: d["confidence"])
+                score = best["confidence"]
+                if sum(history) < confirm and score < self.strong_score:
                     continue
                 alert_key = (camera_id, model["id"], label)
                 if now - self._last_alert.get(alert_key, -1e9) < self.cooldown:
                     continue
                 self._last_alert[alert_key] = now
-                self._alerts.append({
-                    "timestamp": _now_iso(), "camera_id": camera_id, "event_type": "custom_detection",
+                alert = {
+                    "id": new_alert_id(), "timestamp": _now_iso(), "camera_id": camera_id, "event_type": "custom_detection",
                     "detector": model["name"], "detector_id": model["id"], "label": label,
                     "score": round(score, 4), "review_only": True,
                     "description": f"{model['name']}: '{label}' seen (score {score:.2f}). Review the camera.",
-                })
+                }
+                self._alerts.append(alert)
+                raised.append((alert, label, best["box"]))
+        if self.on_alert is not None and frame is not None:
+            for alert, label, box in raised:
+                self.on_alert(model["id"], alert, frame, label, box)
 
     def annotate(self, camera_id, frame, now=None):
         now = time.monotonic() if now is None else float(now)

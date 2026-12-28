@@ -117,3 +117,8 @@ Slaps and pushes are missed most often. A newer version 5 was trained and reject
 scored higher on short training-style clips but missed more fights in these videos.
 One very confident check is not enough for an alert. When the engine sees exactly one
 person on the camera, no violence alert is raised (`VIOLENCE_MODEL_MIN_PEOPLE`).
+
+## Fewer false alerts (2026-12-29)
+
+Low / Normal / High per detector, the "Wrong alert" and "Ignore this spot" buttons, and the
+stricter rapid-movement rule are described in `docs/FALSE_ALERTS.md`.

@@ -13,6 +13,8 @@ import time
 import cv2
 import numpy as np
 
+from python_engine.alert_feedback import new_alert_id
+
 
 def _numpy2_scalar(dtype, data):
     """Read NumPy 2 scalar metadata using the project's pinned NumPy 1.26."""
@@ -52,6 +54,9 @@ class ViolenceClassifier:
         # score high once, a fight keeps scoring high.
         self.confirm_window = max(self.confirm_windows, int(confirm_window))
         self.strong_score = float("inf") if strong_score is None else float(strong_score)
+        self._base_threshold, self._shift = self.threshold, 0.0
+        self._base_confirm = (self.confirm_windows, self.confirm_window)
+        self.on_alert = None  # called with (alert, clip) after an alert
         # A fight needs two people. When the engine reports how many people it
         # sees on a camera, clips with fewer than this many never count.
         self.min_people = max(0, int(min_people))
@@ -141,11 +146,24 @@ class ViolenceClassifier:
                   if now - seen_at <= self.PEOPLE_WINDOW]
         return bool(counts) and 0 < max(counts) < self.min_people
 
+    # Low / Normal / High: added to the model's own alert score, and positive clips
+    # needed among the last few (None: as configured).
+    SENSITIVITY = {"low": (0.10, (3, 4)), "normal": (0.0, None), "high": (-0.20, None)}
+
+    def set_sensitivity(self, level):
+        with self._lock:
+            shift, needed = self.SENSITIVITY[level]
+            self._shift = shift
+            self.threshold = min(0.95, max(0.05, self._base_threshold + shift))
+            self.confirm_windows, self.confirm_window = needed or self._base_confirm
+            self._streaks.clear()
+
     def switch_model(self, checkpoint_path, threshold):
         """Use another checkpoint (a retrained version, or the original) from the next clip on."""
         with self._lock:
             self.checkpoint_path = os.path.abspath(checkpoint_path)
-            self.threshold = float(threshold)
+            self._base_threshold = float(threshold)
+            self.threshold = min(0.95, max(0.05, self._base_threshold + self._shift))
             self._reload = True
             self._streaks.clear()
             self._camera_status.clear()
@@ -315,7 +333,9 @@ class ViolenceClassifier:
                 with self._lock:
                     self._state = "ready"
                     self._error = None
-                self._record_score(camera_id, score)
+                alert = self._record_score(camera_id, score)
+                if alert and self.on_alert is not None:
+                    self.on_alert(alert, frames)
             except Exception as error:
                 with self._lock:
                     self._state = "inference_error"
@@ -351,6 +371,7 @@ class ViolenceClassifier:
         return float(values[0, 1])
 
     def _record_score(self, camera_id, score):
+        """Count one clip; returns the alert when it raises one."""
         now = time.monotonic()
         with self._lock:
             history = self._streaks.setdefault(camera_id, deque(maxlen=self.confirm_window))
@@ -366,12 +387,12 @@ class ViolenceClassifier:
                 "last_inference_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             if too_few or score < self.threshold or (positives < self.confirm_windows and score < self.strong_score):
-                return
+                return None
             if now - self._last_alert.get(camera_id, -float("inf")) < self.cooldown:
-                return
+                return None
             self._last_alert[camera_id] = now
-            self._alerts.append({
-                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time())),
+            alert = {
+                "id": new_alert_id(), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time())),
                 "camera_id": camera_id,
                 "event_type": "possible_violent_activity",
                 "description": (
@@ -381,7 +402,9 @@ class ViolenceClassifier:
                 "score": round(score, 4),
                 "review_only": True,
                 "model": "RWF-2000 X3D-M",
-            })
+            }
+            self._alerts.append(alert)
+            return alert
 
 
 def create_default_classifier(config):

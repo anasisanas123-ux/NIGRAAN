@@ -75,13 +75,13 @@ class CustomDetectorTests(unittest.TestCase):
         self.d.record('cam_a', model, [detection()], 4, now=4)
         self.assertEqual(len(self.d.snapshot()), 1)  # cooldown
 
-    def test_confident_single_hit_and_camera_gap(self):
+    def test_single_hit_and_camera_gap_never_alert(self):
         model = self.deploy()
-        self.d.record('cam_b', model, [detection(score=.9)], 1, now=1)
-        self.assertEqual(len(self.d.snapshot()), 1)
+        self.d.record('cam_b', model, [detection(score=.99)], 1, now=1)
+        self.assertEqual(self.d.snapshot(), [])
         self.d.record('cam_c', model, [detection()], 1, now=1)
         self.d.record('cam_c', model, [detection()], 30, now=30)  # long gap: start again
-        self.assertEqual(len(self.d.snapshot()), 1)
+        self.assertEqual(self.d.snapshot(), [])
 
     def test_switched_off_detector_gets_no_frames(self):
         model = self.deploy()

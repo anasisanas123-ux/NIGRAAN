@@ -63,3 +63,7 @@ data/module_settings.json
 # Custom training: client datasets, training runs and deployed detectors
 data/training/
 data/custom_models/
+
+# Alert pictures marked by the operator, and ordinary camera footage for training
+data/alert_feedback/
+data/normal_footage/

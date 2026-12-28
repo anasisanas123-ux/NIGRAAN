@@ -116,7 +116,7 @@ provides the same module, so this message is expected.
 </details>
 
 YOLO and InsightFace weights download automatically on first start. Weapon and
-violence models are optional; see `docs/`. Measured results are in `docs/ACCURACY.md`.
+violence models are optional; see `docs/`. Measured results are in `docs/ACCURACY.md`. How false alerts are kept down: `docs/FALSE_ALERTS.md`.
 
 ## Start
 

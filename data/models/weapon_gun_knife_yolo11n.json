@@ -17,11 +17,11 @@
   },
   "thresholds": {
     "gun": 0.35,
-    "knife": 0.4
+    "knife": 0.55
   },
   "test": {
     "alert_rule": "2 hits in the same place within 4 checks (video); one picture for pictures",
-    "note": "v7 is measured at its own thresholds (0.50/0.55), v8 at 0.35/0.40. The v8 thresholds were chosen by comparing settings on these same tests, so expect slightly lower results on new footage. In most staged stabbing clips the knife is too small to see, so those clips are not counted.",
+    "note": "v7 is measured at its own thresholds (0.50/0.55), v8 at 0.35/0.40. Since 2026-12-29 the Normal setting is 0.35/0.55 (21 of 28 gun clips, 7 of 188 false, 149 of 281 knife pictures, 12 of 320 other objects); the v8 numbers below are the High setting. The v8 thresholds were chosen by comparing settings on these same tests, so expect slightly lower results on new footage. In most staged stabbing clips the knife is too small to see, so those clips are not counted.",
     "gun_clips_alerted_of_28": {
       "v7": 16,
       "v8": 21

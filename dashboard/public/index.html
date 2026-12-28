@@ -310,6 +310,17 @@ body::after{
 .quick-mod .mod-switch{margin-top:0}
 .quick-mod.off{color:var(--text-dim)}
 .quick-mods .history-status{margin:0}
+.quick-mod label{display:flex;align-items:center;gap:10px;cursor:pointer}
+.quick-mod select{background:var(--card,#14181f);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:11px}
+.history-row.with-pic{grid-template-columns:auto minmax(0,1fr) auto}
+.alert-pic{position:relative;width:132px;display:block;border-radius:6px;overflow:hidden;line-height:0}
+.alert-pic img{width:100%;display:block}
+.alert-pic i{position:absolute;border:2px solid var(--red)}
+.alert-actions{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.history-row.was-wrong .history-main{opacity:.55}
+.tr-normal{border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:10px 0}
+.tr-normal .x-toolbar{margin:8px 0 0}
+.tr-normal .tr-check{display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-top:8px}
 .mod-off-hidden{display:none!important}
 .tr-warn{margin:8px 0 0;padding-left:16px;color:var(--gold);font-size:11px;line-height:1.6}
 .tr-report{margin-top:10px}
@@ -1038,7 +1049,7 @@ body::after{
       <button class="clear-btn" type="button" id="notification-test-btn" onclick="sendTestNotification()">Send test notification</button>
     </div>
     <p id="weapon-model-status" class="history-status" role="status">Checking gun/knife detector…</p>
-    <section class="panel history-panel"><div class="panel-hdr">Recent cues <span id="behavior-count" class="muted-count"></span></div><div id="behavior-results" class="history-results"><div class="placeholder">Loading activity cues…</div></div></section>
+    <section class="panel history-panel"><div class="panel-hdr">Recent cues <span id="behavior-count" class="muted-count"></span></div><p class="x-note" style="margin:10px 14px 0">Press &ldquo;Wrong alert&rdquo; when a cue was a mistake: its picture is then used as a &ldquo;nothing here&rdquo; example the next time you train. &ldquo;Ignore this spot&rdquo; also stops alerts about that fixed object on that camera. Pictures stay on this PC.</p><div id="ignored-spots"></div><div id="behavior-results" class="history-results"><div class="placeholder">Loading activity cues…</div></div></section>
   </div>
 
   <!-- ATTENDANCE TAB -->
@@ -1134,7 +1145,7 @@ body::after{
       <div class="x-pad">
         <div id="tr-models" class="x-list"><div class="placeholder">No detectors deployed yet.</div></div>
         <details class="tr-more"><summary>Violence model version and help</summary>
-          <p class="x-note">Choose which classes raise an alert (e.g. &ldquo;no_helmet&rdquo; but not &ldquo;helmet&rdquo;). Other classes are only drawn on the video. An alert needs the class in 2 of the last 4 checks (one per second), or one very confident detection. Every deployed version is kept, so you can roll back. All custom detectors can be switched off together in Modules.</p>
+          <p class="x-note">Choose which classes raise an alert (e.g. &ldquo;no_helmet&rdquo; but not &ldquo;helmet&rdquo;). Other classes are only drawn on the video. An alert needs the class in 2 of the last 4 checks (one per second). The Low / Normal / High choice on the Live page makes a detector stricter or more alert. Every deployed version is kept, so you can roll back. All custom detectors can be switched off together in Modules.</p>
           <div id="tr-violence" class="x-list" style="margin-bottom:8px"></div>
         </details>
       </div>
@@ -1162,6 +1173,19 @@ body::after{
           <label>Training time<select id="tr-preset" onchange="syncTrainForm()"><option value="quick">Quick try-out</option><option value="normal" selected>Recommended</option><option value="best">Longest, most accurate</option></select></label>
           <button class="add-btn" type="submit">Start training</button>
         </form>
+        <div class="tr-normal">
+          <strong>Fewer false alerts: show it an ordinary day</strong>
+          <p class="x-note" style="margin:4px 0 0">Record your own cameras while <em>nothing you want to detect</em> is visible. Training learns from part of it; the rest is a trial run that counts false alerts before you use the detector.</p>
+          <div class="x-toolbar">
+            <label>Camera<select id="nf-camera"></select></label>
+            <label>Minutes<select id="nf-minutes"><option>5</option><option selected>10</option><option>30</option><option>60</option></select></label>
+            <button class="x-btn primary" type="button" id="nf-button" onclick="toggleNormalFootage()">Record normal footage</button>
+            <button class="x-btn danger" type="button" id="nf-clear" onclick="clearNormalFootage()">Delete footage</button>
+          </div>
+          <p id="nf-status" class="x-meta" role="status" style="margin:6px 0 0"></p>
+          <label class="tr-check" id="tr-normal-row"><input type="checkbox" id="tr-use-normal" onchange="showNormalPlan()"> <span id="tr-normal-text"></span></label>
+          <p id="tr-normal-warning" class="x-note" style="color:var(--gold);margin:6px 0 0"></p>
+        </div>
         <p id="tr-estimate" class="x-note"></p>
         <details class="tr-more"><summary>Advanced settings (optional)</summary>
           <div class="x-toolbar">
@@ -1876,6 +1900,7 @@ async function loadBehaviorAlerts(){
   if(behaviorLoading)return;
   behaviorLoading=true;
   const root=document.getElementById('behavior-results');
+  if(isActiveTab('activity')) loadIgnoredSpots();
   try{
     const response=await fetch('/api/cameras/behavior-alerts',{cache:'no-store'});
     const payload=await response.json();
@@ -1908,13 +1933,53 @@ async function loadBehaviorAlerts(){
       addAlert('danger','Activity review cue',`${alert.camera_id}: ${alert.description}`,`behavior:${alert.timestamp}:${alert.camera_id}:${alert.event_type}:${alert.weapon_type||alert.zone_id||alert.label||''}`);
       const row=document.createElement('article');row.className='history-row';
       const main=document.createElement('div');main.className='history-main';
+      const feedback=alert.feedback;
       const title=document.createElement('div');title.className='history-person';title.textContent=`${String(alert.event_type||'activity').replaceAll('_',' ')} · ${historyText(alert.camera_id)}`;
       const detail=document.createElement('div');detail.className='history-detail';detail.textContent=`${alert.timestamp?new Date(alert.timestamp).toLocaleString():'—'} · ${historyText(alert.description)} · Review footage`;
-      main.append(title,detail);row.appendChild(main);fragment.appendChild(row);
+      main.append(title,detail);
+      if(feedback) row.append(alertPicture(alert)); // keeps the picture first
+      row.appendChild(main);
+      if(feedback){ row.classList.add('with-pic'); row.classList.toggle('was-wrong',feedback.wrong); row.append(alertButtons(alert)); }
+      fragment.appendChild(row);
     });
     root.replaceChildren(fragment);
   }catch(error){root.replaceChildren(Object.assign(document.createElement('div'),{className:'placeholder',textContent:error.message}));}
   finally{behaviorLoading=false;}
+}
+
+function alertPicture(item){
+  const src=`/api/alerts/feedback/${encodeURIComponent(item.id)}/picture`;
+  const link=document.createElement('a'); link.className='alert-pic'; link.href=src; link.target='_blank'; link.rel='noopener'; link.title='Open the picture';
+  const img=document.createElement('img'); img.src=src; img.alt='Camera picture of this alert'; img.loading='lazy'; link.append(img);
+  const b=item.feedback.box;
+  if(b){ const mark=document.createElement('i'); mark.style.cssText=`left:${b[0]*100}%;top:${b[1]*100}%;width:${(b[2]-b[0])*100}%;height:${(b[3]-b[1])*100}%`; link.append(mark); }
+  return link;
+}
+function alertButtons(item){
+  const box=document.createElement('div'); box.className='alert-actions'; const f=item.feedback;
+  const add=(text,body)=>{ const b=document.createElement('button'); b.type='button'; b.textContent=text; b.addEventListener('click',()=>markAlert(item.id,body,b)); box.append(b); };
+  if(f.wrong) add('Undo: it was right',{wrong:false}); else add('Wrong alert',{wrong:true});
+  if(f.box&&!f.spot_ignored) add('Ignore this spot',{wrong:true,ignore_spot:true});
+  return box;
+}
+async function markAlert(id,body,button){
+  button.disabled=true;
+  try{ await api(`/api/alerts/feedback/${encodeURIComponent(id)}`,{method:'POST',body}); }catch(e){ window.alert(e.message); }
+  button.disabled=false; loadBehaviorAlerts();
+}
+async function loadIgnoredSpots(){
+  const root=document.getElementById('ignored-spots'); if(!root) return;
+  let d; try{ d=await api('/api/alerts/feedback'); }catch(_){ return; }
+  root.innerHTML=(d.spots.length||d.wrong)?`<div class="x-counts" style="margin:10px 14px 0">${d.wrong?`<span class="x-badge info">${d.wrong} marked wrong</span>`:''}${d.spots.map(s=>`<span class="x-badge">Ignored: ${escHtml(s.label)} on ${escHtml(s.camera_id)} <button class="x-btn" type="button" onclick="removeSpot('${escHtml(s.id)}')">Remove</button></span>`).join('')}<button class="x-btn danger" type="button" onclick="clearAlertPictures()">Delete all alert pictures</button></div>`:'';
+}
+async function removeSpot(id){
+  try{ await api(`/api/alerts/spots/${encodeURIComponent(id)}`,{method:'DELETE'}); }catch(e){ window.alert(e.message); }
+  loadBehaviorAlerts(); loadIgnoredSpots();
+}
+async function clearAlertPictures(){
+  if(!confirm('Delete every saved alert picture, including the ones marked wrong? They can then no longer be used for training.')) return;
+  try{ await api('/api/alerts/feedback',{method:'DELETE'}); }catch(e){ window.alert(e.message); }
+  loadBehaviorAlerts(); loadIgnoredSpots();
 }
 
 function formatStay(seconds){
@@ -2533,7 +2598,7 @@ const outOf100=v=>Math.round((v||0)*100);
 const verdictBadge=r=>`<span class="x-badge ${VERDICT_BADGE[r.verdict]||'info'}">${escHtml(VERDICT_TEXT[r.verdict]||r.verdict)}</span>`;
 const detailsButton=(j,open)=>`<button class="x-btn" type="button" onclick="openReports.${open?'delete':'add'}('${j.id}');renderJobs()">${open?'Hide technical details':'Technical details'}</button>`;
 async function loadTrainingTab(){
-  await loadTrainerStatus();
+  await Promise.all([loadTrainerStatus(),loadNormalFootage()]);
   await Promise.all([loadDatasets(),loadJobs(),loadCustomModels(),loadViolenceVersions()]);
   scheduleTrainingRefresh();
 }
@@ -2550,6 +2615,7 @@ async function loadTrainerStatus(){
     const base=document.getElementById('tr-base'), keep=base.value;
     base.innerHTML=Object.entries(s.base_models||{}).map(([k,v])=>`<option value="${escHtml(k)}" title="${escHtml(v)}">${escHtml(v)}</option>`).join('');
     if(keep) base.value=keep;
+    trainingData.normal=s.normal||null;
   }catch(e){ el.textContent='The trainer is not available: '+e.message; }
 }
 function foldList(id,now,rest,card,title){
@@ -2605,6 +2671,54 @@ async function deleteDataset(id){
   try{ await api(`/api/training/datasets/${encodeURIComponent(id)}`,{method:'DELETE'}); }catch(e){ alert(e.message); }
   loadDatasets();
 }
+// ---- Normal footage: "nothing here" examples from the client's own cameras ----
+let normalTimer=null, normalRecording={};
+async function loadNormalFootage(){
+  clearTimeout(normalTimer);
+  const status=document.getElementById('nf-status'), button=document.getElementById('nf-button');
+  if(!document.getElementById('nf-camera').options.length) await fillCameraSelect('nf-camera');
+  let d; try{ d=await api('/api/alerts/normal-footage'); }catch(e){ status.textContent=e.message; button.disabled=true; return; }
+  const was=Object.keys(normalRecording).length; normalRecording=d.recording||{};
+  const busy=Object.entries(normalRecording);
+  button.disabled=false; button.textContent=normalRecording[document.getElementById('nf-camera').value]?'Stop recording':'Record normal footage';
+  document.getElementById('nf-clear').disabled=!d.pictures||busy.length>0;
+  status.textContent=busy.length?busy.map(([c,r])=>`Recording ${c}: ${fmtDuration(r.elapsed)} of ${fmtDuration(r.seconds)}`).join(' · '):d.pictures?`${d.minutes} minutes of normal footage saved.`:'No normal footage saved yet.';
+  if(was&&!busy.length){ await loadTrainerStatus(); syncTrainForm(); }
+  if(busy.length&&isActiveTab('training')) normalTimer=setTimeout(loadNormalFootage,3000);
+}
+async function toggleNormalFootage(){
+  const camera=document.getElementById('nf-camera').value, stop=Boolean(normalRecording[camera]);
+  try{ await api(`/api/alerts/normal-footage/${encodeURIComponent(camera)}/${stop?'stop':'start'}`,{method:'POST',body:{minutes:Number(document.getElementById('nf-minutes').value)}}); }
+  catch(e){ document.getElementById('nf-status').textContent=e.message; return; }
+  setTimeout(loadNormalFootage,stop?1200:300);
+}
+async function clearNormalFootage(){
+  if(!confirm('Delete all recorded normal footage?')) return;
+  try{ await api('/api/alerts/normal-footage',{method:'DELETE'}); }catch(e){ window.alert(e.message); }
+  await Promise.all([loadNormalFootage(),loadTrainerStatus()]); syncTrainForm();
+}
+// What "nothing here" examples this training would get, and a warning when there are too few.
+function normalPlan(data,normal){
+  if(!data) return null;
+  const name=c=>{ const n=String(c).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim(); return {pistol:'gun',handgun:'gun',rifle:'gun',weapon:'gun'}[n]||n; };
+  const marks=(normal&&normal.wrong_alerts)||{}, violence=data.type==='violence';
+  const wrong=violence?(marks.violence||0):[...new Set((data.classes||[]).map(name))].reduce((n,c)=>n+(marks[c]||0),0);
+  const footage=violence?0:((normal&&normal.footage)||0);
+  const have=data.background_images||0, total=data.images||0;
+  const share=extra=>(have+extra)/Math.max(1,total+extra);
+  return {wrong,footage,safe:violence||data.normal_is_safe===true,few:!violence&&share(0)<0.2,fewWith:!violence&&share(wrong+footage)<0.2,have,total};
+}
+function showNormalPlan(){
+  const data=selectedDataset(), plan=normalPlan(data,trainingData.normal);
+  const row=document.getElementById('tr-normal-row'), box=document.getElementById('tr-use-normal'), warning=document.getElementById('tr-normal-warning');
+  const extra=plan?plan.wrong+plan.footage:0;
+  row.style.display=extra?'':'none'; warning.textContent='';
+  if(!plan) return;
+  if(box.dataset.for!==data.id){ box.checked=plan.safe; box.dataset.for=data.id; }
+  const parts=[plan.footage?`${plan.footage} pictures of normal footage`:'',plan.wrong?`${plan.wrong} wrong alert${plan.wrong===1?'':'s'}`:''].filter(Boolean).join(' and ');
+  document.getElementById('tr-normal-text').textContent=`Also learn from ${parts}.${plan.safe?'':` Only tick this if none of these are visible in them: ${data.classes.join(', ')}.`}`;
+  if(box.checked&&extra?plan.fewWith:plan.few) warning.textContent=`Expect false alerts: only ${plan.have} of ${plan.total} pictures show nothing to detect. About a third is a good target. Record normal footage above, or add ordinary pictures without labels to the zip.`;
+}
 // Non-technical users pick a training time; it fills in the technical settings.
 const TRAIN_PRESETS={
   quick:{detection:{epochs:12,batch:16,base:'yolo11s.pt'},violence:{epochs:5,batch:4}},
@@ -2623,6 +2737,7 @@ function syncTrainForm(){
     if(p.base){ base.value=p.base; document.getElementById('tr-imgsz').value='640'; }
     epochs.dataset.mode=mode;
   }
+  showNormalPlan();
   showTrainEstimate();
 }
 function showTrainEstimate(){
@@ -2640,6 +2755,7 @@ async function startTraining(){
   const body={dataset_id:document.getElementById('tr-dataset').value,name:document.getElementById('tr-name').value.trim(),
     base_model:document.getElementById('tr-base').value,epochs:Number(document.getElementById('tr-epochs').value),
     imgsz:Number(document.getElementById('tr-imgsz').value),batch:Number(document.getElementById('tr-batch').value)};
+  if(document.getElementById('tr-normal-row').style.display!=='none') body.use_normal=document.getElementById('tr-use-normal').checked;
   if(!body.dataset_id){ status.textContent='Add your examples in step 1 first.'; return; }
   status.textContent='Starting…';
   try{ await api('/api/training/jobs',{method:'POST',body}); status.textContent='Training queued. It starts as soon as the GPU is free.'; await loadJobs(); scheduleTrainingRefresh(); }
@@ -2664,11 +2780,19 @@ function violenceReport(j){
     <div class="x-table-wrap tr-report"><table class="x-table"><thead><tr><th>Model</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>Alert threshold</th></tr></thead><tbody>${row('Original',b)}${row('Fine-tuned',r)}</tbody></table></div>
     <p class="x-note" style="margin-top:6px">Both scored on the same ${r.eval_clips} ${escHtml(r.split)} clips, which were never used for training. ${escHtml(r.advice)}</p>${detailsButton(j,true)}`;
 }
+function trialText(r){
+  const t=r.trial; let text='';
+  if(t){
+    text=`<p class="tr-plain"><strong>Trial run:</strong> on ${t.minutes} minutes of your normal footage it raised <strong>${t.false_alerts} false alert${t.false_alerts===1?'':'s'}</strong>${t.false_alerts?` (${t.false_alerts_low} at Low sensitivity). Record more normal footage and train again if that is too many`:''}.</p>`;
+  }else if(r.false_alert_limit!==undefined) text='<p class="x-note">No trial run: record normal footage before training to see how many false alerts to expect.</p>';
+  if(r.false_alert_limit===false) text+='<p class="x-note" style="color:var(--gold)">These examples have too few normal pictures to measure false alerts, so a stricter alert level was chosen to be safe.</p>';
+  return text;
+}
 function jobReport(j){
   const r=j.report; if(!r) return '';
   if(r.type==='violence') return violenceReport(j);
   const judged=r.accuracy!=null?`It judged <strong>${outOf100(r.accuracy)} of every 100</strong> new pictures correctly`+(r.pictures_empty?`, with ${r.false_alarms} false alarm${r.false_alarms===1?'':'s'} on ${r.pictures_empty} pictures that show nothing`:'')+'. ':'';
-  const summary=`<div class="x-counts">${verdictBadge(r)}</div><p class="tr-plain">${judged}On pictures it had not seen, it finds about <strong>${outOf100(r.recall)} of every 100</strong> objects, and about <strong>${outOf100(r.precision)} of every 100</strong> detections are right. ${escHtml(r.advice)}</p>`;
+  const summary=`<div class="x-counts">${verdictBadge(r)}</div><p class="tr-plain">${judged}On pictures it had not seen, it finds about <strong>${outOf100(r.recall)} of every 100</strong> objects, and about <strong>${outOf100(r.precision)} of every 100</strong> detections are right. ${escHtml(r.advice)}</p>${trialText(r)}`;
   if(!openReports.has(j.id)) return summary+detailsButton(j,false);
   const badges=`<div class="x-counts"><span class="x-badge info">mAP50 ${fmtPct(r.map50)}</span><span class="x-badge info">precision ${fmtPct(r.precision)}</span><span class="x-badge info">recall ${fmtPct(r.recall)}</span><span class="x-badge">${r.inference_ms} ms / image</span><span class="x-badge">${r.epochs_run} epochs · ${fmtDuration(r.train_seconds)}</span><span class="x-badge">${escHtml(j.base_model)} · ${j.imgsz}px</span></div>`;
   const rows=r.per_class.map(c=>`<tr><td>${escHtml(c.class)}</td><td>${fmtPct(c.precision)}</td><td>${fmtPct(c.recall)}</td><td>${fmtPct(c.map50)}</td><td>${escHtml(c.note||'')}</td></tr>`).join('');
@@ -2784,11 +2908,19 @@ function applyModules(list){
 function renderQuickModules(list){
   const parentOn=key=>!key||list.some(m=>m.key===key&&m.enabled);
   document.getElementById('quick-modules').innerHTML=list
-    .filter(m=>m.key==='weapon'||m.key==='violence'||m.parent==='custom_detectors')
+    .filter(m=>m.sensitivity||m.key==='weapon'||m.key==='violence'||m.parent==='custom_detectors')
     .map(m=>{
       const on=m.enabled&&parentOn(m.parent);
-      return `<label class="quick-mod${on?'':' off'}"><span>${escHtml(m.label)}</span><span class="mod-switch"><input type="checkbox" data-key="${escHtml(m.key)}" data-parent="${escHtml(m.parent||'')}" ${on?'checked':''} onchange="setModule(this,'quick-status')" aria-label="${escHtml(m.label)}"><i></i></span></label>`;
+      const levels=m.sensitivity?`<select data-key="${escHtml(m.key)}" ${on?'':'disabled'} onchange="setSensitivity(this)" title="Low: fewest false alerts, misses more. High: catches more, more false alerts." aria-label="Sensitivity of ${escHtml(m.label)}">${['low','normal','high'].map(v=>`<option value="${v}" ${v===m.sensitivity?'selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`).join('')}</select>`:'';
+      return `<div class="quick-mod${on?'':' off'}"><label><span>${escHtml(m.label)}</span><span class="mod-switch"><input type="checkbox" data-key="${escHtml(m.key)}" data-parent="${escHtml(m.parent||'')}" ${on?'checked':''} onchange="setModule(this,'quick-status')" aria-label="${escHtml(m.label)}"><i></i></span></label>${levels}</div>`;
     }).join('');
+}
+async function setSensitivity(select){
+  const status=document.getElementById('quick-status');
+  select.disabled=true; status.textContent='Saving…';
+  try{ applyModules(await api('/api/alerts/sensitivity',{method:'PUT',body:{[select.dataset.key]:select.value}})); status.textContent='Saved.'; }
+  catch(e){ await loadModules(); status.textContent=e.message; }
+  finally{ select.disabled=false; }
 }
 async function loadModules(){
   const quick=document.getElementById('quick-status');

@@ -38,17 +38,27 @@ class ViolenceClassifier:
         inference_interval=1.0,
         cooldown=20.0,
         confirm_window=3,
-        strong_score=0.75,
+        strong_score=None,
+        min_people=2,
+        zoom_on_people=False,
     ):
         self.checkpoint_path = os.path.abspath(checkpoint_path)
         self.enabled = bool(enabled)
         self.threshold = float(threshold)
         self.confirm_windows = max(1, int(confirm_windows))
         # A fight is bursty: alert on confirm_windows positives among the last
-        # confirm_window clips (one calm clip no longer cancels it), or at once
-        # on a single clip scoring strong_score or more.
+        # confirm_window clips (one calm clip no longer cancels it). strong_score
+        # (off by default) would alert on a single clip; one sudden movement can
+        # score high once, a fight keeps scoring high.
         self.confirm_window = max(self.confirm_windows, int(confirm_window))
-        self.strong_score = float(strong_score)
+        self.strong_score = float("inf") if strong_score is None else float(strong_score)
+        # A fight needs two people. When the engine reports how many people it
+        # sees on a camera, clips with fewer than this many never count.
+        self.min_people = max(0, int(min_people))
+        self._people = {}  # camera -> recent (time, people in view)
+        # Also score a crop around the people, so a fight far from the camera is not tiny.
+        self.zoom_on_people = bool(zoom_on_people)
+        self._boxes = {}  # camera -> recent (time, boxes as 0-1 fractions of the picture)
         self.sample_interval = max(0.05, float(sample_interval))
         self.inference_interval = max(0.25, float(inference_interval))
         self.cooldown = max(1.0, float(cooldown))
@@ -85,6 +95,51 @@ class ViolenceClassifier:
     def snapshot(self):
         with self._lock:
             return list(self._alerts)[::-1]
+
+    PEOPLE_WINDOW = 6.0  # seconds: one clip (about 5 s) plus the engine's delay
+
+    def set_people(self, cam_id, people, now=None):
+        """The people the engine currently sees: their boxes (0-1 fractions), or only how many."""
+        now = time.monotonic() if now is None else float(now)
+        boxes = [] if isinstance(people, int) else [tuple(map(float, box)) for box in people]
+        count = people if isinstance(people, int) else len(boxes)
+        with self._lock:
+            recent = self._boxes.setdefault(str(cam_id), deque())
+            recent.append((now, boxes))
+            while recent and now - recent[0][0] > self.PEOPLE_WINDOW:
+                recent.popleft()
+            seen = self._people.setdefault(str(cam_id), deque())
+            seen.append((now, int(count)))
+            while seen and now - seen[0][0] > self.PEOPLE_WINDOW:
+                seen.popleft()
+
+    @staticmethod
+    def _people_region(boxes, width, height, margin=0.10):
+        """Pixel crop around everyone, in the camera's own shape; None when it would not zoom in."""
+        if not boxes or width < 1 or height < 1:
+            return None
+        x1, y1 = min(b[0] for b in boxes) * width, min(b[1] for b in boxes) * height
+        x2, y2 = max(b[2] for b in boxes) * width, max(b[3] for b in boxes) * height
+        if x2 <= x1 or y2 <= y1:
+            return None
+        # Keeping the camera's shape means people are not squeezed differently.
+        scale = max((x2 - x1) / width, (y2 - y1) / height) * (1 + 2 * margin)
+        if scale >= 0.95:
+            return None
+        crop_w, crop_h = width * scale, height * scale
+        left = min(max(0.0, (x1 + x2 - crop_w) / 2), width - crop_w)
+        top = min(max(0.0, (y1 + y2 - crop_h) / 2), height - crop_h)
+        return int(left), int(top), max(int(left) + 1, int(left + crop_w)), max(int(top) + 1, int(top + crop_h))
+
+    def _too_few_people(self, camera_id, now):
+        """True when the engine recently saw somebody, but never min_people at once.
+
+        Seeing nobody means the picture is too poor to tell (small, blurred
+        CCTV): the violence score then decides alone.
+        """
+        counts = [count for seen_at, count in self._people.get(camera_id, ())
+                  if now - seen_at <= self.PEOPLE_WINDOW]
+        return bool(counts) and 0 < max(counts) < self.min_people
 
     def switch_model(self, checkpoint_path, threshold):
         """Use another checkpoint (a retrained version, or the original) from the next clip on."""
@@ -141,9 +196,12 @@ class ViolenceClassifier:
                 return
             self._last_enqueue[camera_id] = now
             clip = list(frames)
+            clip_seconds = self.sample_interval * 16
+            boxes = [box for seen_at, seen in self._boxes.get(camera_id, ())
+                     if now - seen_at <= clip_seconds for box in seen] if self.zoom_on_people else []
 
         try:
-            self._queue.put_nowait((camera_id, clip))
+            self._queue.put_nowait((camera_id, clip, boxes))
         except queue.Full:
             try:
                 self._queue.get_nowait()
@@ -151,7 +209,7 @@ class ViolenceClassifier:
             except queue.Empty:
                 pass
             try:
-                self._queue.put_nowait((camera_id, clip))
+                self._queue.put_nowait((camera_id, clip, boxes))
             except queue.Full:
                 pass
 
@@ -240,7 +298,7 @@ class ViolenceClassifier:
             return
 
         while True:
-            camera_id, frames = self._queue.get()
+            camera_id, frames, boxes = self._queue.get()
             if getattr(self, "_reload", False):
                 with self._lock:
                     self._reload = False
@@ -253,10 +311,7 @@ class ViolenceClassifier:
                     self._queue.task_done()
                     return
             try:
-                inputs = self._preprocess(frames, self._torch, self._device)
-                with self._torch.inference_mode():
-                    probabilities = self._model(inputs)
-                    score = self._violence_probability(probabilities)
+                score = self._score_clip(frames, boxes)
                 with self._lock:
                     self._state = "ready"
                     self._error = None
@@ -268,6 +323,21 @@ class ViolenceClassifier:
                     self._streaks.pop(camera_id, None)
             finally:
                 self._queue.task_done()
+
+    def _score_clip(self, frames, boxes):
+        """Violence score of the full picture, or of the crop around the people if that is higher."""
+        height, width = frames[0].shape[:2]
+        region = self._people_region(boxes, width, height)
+        clips = [frames]
+        if region is not None and all(frame.shape[:2] == (height, width) for frame in frames):
+            x1, y1, x2, y2 = region
+            clips.append([frame[y1:y2, x1:x2] for frame in frames])
+        scores = []
+        for clip in clips:
+            inputs = self._preprocess(clip, self._torch, self._device)
+            with self._torch.inference_mode():
+                scores.append(self._violence_probability(self._model(inputs)))
+        return max(scores)
 
     @staticmethod
     def _violence_probability(prediction):
@@ -284,16 +354,18 @@ class ViolenceClassifier:
         now = time.monotonic()
         with self._lock:
             history = self._streaks.setdefault(camera_id, deque(maxlen=self.confirm_window))
-            history.append(score >= self.threshold)
+            too_few = self._too_few_people(camera_id, now)
+            history.append(score >= self.threshold and not too_few)
             positives = sum(history)
             self._camera_status[camera_id] = {
                 "score": round(float(score), 4),
                 "threshold": self.threshold,
+                "too_few_people": too_few,
                 "positive_windows": positives,
                 "required_positive_windows": self.confirm_windows,
                 "last_inference_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            if score < self.threshold or (positives < self.confirm_windows and score < self.strong_score):
+            if too_few or score < self.threshold or (positives < self.confirm_windows and score < self.strong_score):
                 return
             if now - self._last_alert.get(camera_id, -float("inf")) < self.cooldown:
                 return
@@ -326,5 +398,7 @@ def create_default_classifier(config):
         inference_interval=getattr(config, "VIOLENCE_MODEL_INFERENCE_INTERVAL", 1.0),
         cooldown=getattr(config, "VIOLENCE_MODEL_ALERT_COOLDOWN", 20.0),
         confirm_window=getattr(config, "VIOLENCE_MODEL_CONFIRM_WINDOW", 3),
-        strong_score=getattr(config, "VIOLENCE_MODEL_STRONG_SCORE", 0.75),
+        strong_score=getattr(config, "VIOLENCE_MODEL_STRONG_SCORE", None),
+        min_people=getattr(config, "VIOLENCE_MODEL_MIN_PEOPLE", 2),
+        zoom_on_people=getattr(config, "VIOLENCE_MODEL_ZOOM_ON_PEOPLE", True),
     )

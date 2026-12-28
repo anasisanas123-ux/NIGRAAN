@@ -3,6 +3,8 @@ const router  = express.Router();
 const path    = require('path');
 const fs      = require('fs');
 const ctrl    = require('../controllers/unknownController');
+const engine  = require('../utils/pythonEngine');
+const sameOrigin = require('../utils/sameOrigin');
 
 router.get('/',                    ctrl.getAllUnknowns);
 router.put('/:trackerId/resolve',  ctrl.resolveUnknown);
@@ -72,6 +74,32 @@ router.post('/merge', async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
+// Delete one unknown person, or all of them: the engine's face and body samples
+// and picture first, then the database entries, so they cannot come back.
+async function deleteUnknowns(req, res) {
+  const id = req.params.gid;
+  if (id !== undefined && !/^UNK-\d{1,6}$/.test(id)) {
+    return res.status(400).json({ success: false, error: 'Unknown ID is not valid.' });
+  }
+  try {
+    const Unknown = require('../models/Unknown');
+    const Detection = require('../models/Detection');
+    await engine.request('DELETE', id ? `/unknowns/${id}` : '/unknowns');
+    const people = await Unknown.deleteMany(id ? { global_id: id } : {});
+    const entries = await Detection.deleteMany(id ? { global_person_id: id } : { is_known: false });
+    req.app.get('io')?.emit('unknowns_deleted', { id: id || null });
+    res.json({ success: true, data: { people: people.deletedCount, log_entries: entries.deletedCount } });
+  } catch (err) {
+    const offline = /unavailable|timed out/.test(err.message);
+    res.status(offline ? 503 : err.statusCode || 500).json({
+      success: false,
+      error: offline ? 'The AI engine is not running. Start it first, then delete.' : err.message,
+    });
+  }
+}
+router.delete('/', sameOrigin, deleteUnknowns);
+router.delete('/:gid', sameOrigin, deleteUnknowns);
 
 router.get('/stats', async (req, res) => {
   try {

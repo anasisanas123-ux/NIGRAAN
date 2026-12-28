@@ -78,7 +78,8 @@ module.exports = function trainingRoutes(trainer) {
       const model = (await engine.request('POST', '/custom-models', {
         name: String(req.body?.name || job.name).slice(0, 80), model_id: req.body?.model_id || undefined,
         weights_file: file, classes: job.classes, job_id: job.id, dataset: job.dataset_name, imgsz: job.imgsz,
-        metrics: { map50: report.map50, map50_95: report.map50_95, precision: report.precision, recall: report.recall, verdict: report.verdict },
+        threshold: report.suggested_threshold,
+        metrics: { accuracy: report.accuracy, map50: report.map50, map50_95: report.map50_95, precision: report.precision, recall: report.recall, verdict: report.verdict },
       })).data;
       req.app.get('io')?.emit('custom_models_changed');
       res.status(201).json({ success: true, data: model });

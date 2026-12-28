@@ -23,7 +23,9 @@ before discarding unsaved changes. An offline camera cannot supply an image.
 
 ## Recognition changes
 
-Face matching now requires at least 60 pixels in both face dimensions, detector
+Face matching now requires at least 40 pixels in both face dimensions
+(`FACE_MATCH_MIN_SIZE`). Faces below 60 pixels (`FACE_SMALL_SIZE`) need a stricter
+score of 0.65 and a margin of 0.08 over the next person. It also requires detector
 confidence 0.65, brightness 25–235, and pitch/yaw at most
 45 degrees when pose is available. Live sharpness must be at least 8; frames
 between 8 and 35 additionally require a face-match score of 0.70, the existing
@@ -39,7 +41,12 @@ Poor images are skipped; an entirely unusable set returns an actionable error.
 Existing enrollments are not automatically rebuilt or removed.
 
 Before a live camera assigns a new name, three spatially associated observations
-must agree. Camera histories are separate; gallery changes, mismatches and gaps
+must agree, or two when both faces are clear and score at least 0.75
+(`FACE_STRONG_MATCH`). When a tracked person disappears for over a second and the
+same track number returns somewhere else, or at the left or right edge of the
+picture, the old name is dropped and checked again. Faces are checked up to ten
+times a second per camera (`FACE_INFERENCE_INTERVAL`), because someone walking past
+is often readable for only one or two seconds. Camera histories are separate; gallery changes, mismatches and gaps
 reset confirmation. Existing person tracking then maintains continuity. A track
 label is not fresh face confirmation in every frame. Existing Re-ID safeguards
 remain in place; no claim is made that body appearance proves identity.

@@ -46,10 +46,15 @@ def assess_quality(face, image, settings, enrollment=False):
     if side:
         threshold = max(threshold, getattr(settings, 'FACE_SIDE_MATCH_THRESHOLD', .65))
         margin = max(margin, getattr(settings, 'FACE_SIDE_MIN_MARGIN', .08))
+    small = not enrollment and min(x2-x1, y2-y1) < getattr(settings, 'FACE_SMALL_SIZE', 0)
+    if small:
+        threshold = max(threshold, getattr(settings, 'FACE_SMALL_MATCH_THRESHOLD', .65))
+        margin = max(margin, getattr(settings, 'FACE_SMALL_MIN_MARGIN', .08))
     reason = ('soft_requires_strong_match' if soft else
+              'small_requires_strong_match' if small else
               'side_view_requires_strong_match' if side else 'clear')
     return {'accepted':True, 'reason':reason, 'sharpness':sharpness, 'match_threshold':threshold,
-            'soft':soft, 'side':side, 'angle':angle, 'min_margin':margin}
+            'soft':soft, 'side':side, 'small':small, 'angle':angle, 'min_margin':margin}
 
 
 def good_enough_for_new_identity(face_crop, angle, settings):
@@ -106,7 +111,9 @@ class FaceEvidence:
             tracks = [t for t in self.tracks.get(camera, []) if now-t['time'] < 2 and t['version'] == version]
             used = set()
             confirmed = []
-            for box, identity in observations:
+            for box, identity, *extra in observations:
+                # A strong match counts one and a half times: two are enough.
+                weight = 1.5 if extra and extra[0] else 1
                 candidates = []
                 for i, t in enumerate(tracks):
                     if i in used:
@@ -121,10 +128,10 @@ class FaceEvidence:
                 if candidates:
                     _, index = max(candidates)
                     t = tracks[index]
-                    t['count'] = t['count']+1 if identity and t['identity'] == identity else int(bool(identity))
+                    t['count'] = t['count']+weight if identity and t['identity'] == identity else weight*bool(identity)
                 else:
                     index = len(tracks)
-                    t = {'count': int(bool(identity))}
+                    t = {'count': weight*bool(identity)}
                     tracks.append(t)
                 used.add(index)
                 t.update(box=list(box), identity=identity, time=now, version=version)

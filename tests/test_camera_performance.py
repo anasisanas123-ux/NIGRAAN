@@ -173,6 +173,7 @@ class EncodingTests(unittest.TestCase):
         detector = Mock()
         detector.detect.return_value = []
         context = RuntimeContext(Mock(), detector, Mock(), Mock(), Mock(), Mock())
+        context.reid.cross_camera_duplicate.return_value = None
         with (
             patch.object(module, "CameraStream", return_value=stream),
             patch.object(module, "CameraPreview") as preview,

@@ -284,6 +284,9 @@ body::after{
 }
 .logout-btn:hover{color:var(--gold);border-color:var(--border2)}
 
+.unk-row{display:flex;align-items:center;gap:12px;padding:8px 4px;border-bottom:1px solid var(--border)}
+.unk-row img,.unk-row .unk-nopic{width:44px;height:58px;object-fit:cover;background:var(--bg);flex:none;display:flex;align-items:center;justify-content:center}
+.unk-row .mod-text{flex:1;min-width:0}
 .mod-list{display:flex;flex-direction:column;gap:2px;max-height:min(60vh,520px);overflow:auto}
 .mod-row{display:flex;align-items:flex-start;gap:12px;padding:10px 4px;border-bottom:1px solid var(--border)}
 .mod-row:last-child{border-bottom:none}
@@ -301,6 +304,12 @@ body::after{
 .mod-switch input:checked+i::after{left:20px;background:var(--gold)}
 .mod-switch input:focus-visible+i{outline:2px solid var(--gold);outline-offset:2px}
 .mod-switch input:disabled+i{opacity:.5}
+.quick-mods{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 14px}
+.quick-mods .quick-title{font-size:12px;color:var(--text-dim);margin-right:4px}
+.quick-mod{display:flex;align-items:center;gap:10px;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:12px;color:var(--text);cursor:pointer}
+.quick-mod .mod-switch{margin-top:0}
+.quick-mod.off{color:var(--text-dim)}
+.quick-mods .history-status{margin:0}
 .mod-off-hidden{display:none!important}
 .tr-warn{margin:8px 0 0;padding-left:16px;color:var(--gold);font-size:11px;line-height:1.6}
 .tr-report{margin-top:10px}
@@ -491,6 +500,8 @@ body::after{
 .cam-header{min-height:42px}
 .cam-feed{overflow:hidden}
 .cam-info{min-height:34px}
+.cam-info button{border:1px solid var(--border2);border-radius:6px;background:var(--bg3);color:var(--text);font:600 11px 'Inter',sans-serif;padding:3px 10px;cursor:pointer}
+.cam-info button:hover{border-color:var(--gold);color:var(--gold)}
 .stats-row{gap:14px}
 .stat-card{padding:18px 20px}
 .bottom-grid{gap:16px}
@@ -870,7 +881,9 @@ body::after{
       <span id="conn-badge" class="conn-badge disconnected">Connecting...</span>
       <button id="sound-toggle" class="sound-btn" type="button" onclick="toggleAlertSound()" title="Play a sound when an activity alert fires">&#128276; Sound on</button>
       <button class="logout-btn" type="button" onclick="openModules()" title="Switch features on or off">&#9881; Modules</button>
-      <button class="reset-btn" onclick="resetAllLogs()">&#128465; Reset</button>
+      <button class="logout-btn" type="button" onclick="openUnknowns()" title="See and delete unknown people">&#128100; Unknowns</button>
+      <button class="logout-btn" type="button" id="restart-btn" onclick="restartSystem()" title="Restart the cameras and AI engine">&#8635; Restart</button>
+      <button class="reset-btn" onclick="resetAllLogs()" title="Clear the log and alerts">&#128465; Reset</button>
       <button class="logout-btn" onclick="showLanding()">Logout</button>
     </div>
   </div>
@@ -884,6 +897,11 @@ body::after{
         <p class="dashboard-description">Live camera feeds, recognition activity, and recent alerts.</p>
       </div>
       <div class="dashboard-date" id="dashboard-date"></div>
+    </div>
+    <div class="quick-mods" role="group" aria-label="Detection switches">
+      <span class="quick-title">Detection:</span>
+      <div id="quick-modules" style="display:contents"></div>
+      <p id="quick-status" class="history-status" role="status"></p>
     </div>
     <div class="cam-grid">
       <div class="cam-card">
@@ -1148,9 +1166,9 @@ body::after{
         <details class="tr-more"><summary>Advanced settings (optional)</summary>
           <div class="x-toolbar">
             <label>Starting model<select id="tr-base"></select></label>
-            <label>Training rounds (epochs)<input id="tr-epochs" type="number" min="1" max="300" value="50" style="width:80px" oninput="showTrainEstimate()"></label>
+            <label>Training rounds (epochs)<input id="tr-epochs" type="number" min="1" max="300" value="40" style="width:80px" oninput="showTrainEstimate()"></label>
             <label>Image size<select id="tr-imgsz"><option>416</option><option>512</option><option selected>640</option><option>768</option></select></label>
-            <label>Images at once (batch)<input id="tr-batch" type="number" min="1" max="64" value="8" style="width:70px"></label>
+            <label>Images at once (batch)<input id="tr-batch" type="number" min="1" max="64" value="16" style="width:70px"></label>
           </div>
           <p class="x-note">These are filled in for you by &ldquo;Training time&rdquo;. If training runs out of memory, lower &ldquo;Images at once&rdquo;.</p>
         </details>
@@ -1169,6 +1187,20 @@ body::after{
       <div id="modules-list" class="mod-list"><div class="placeholder">Loading&hellip;</div></div>
       <p id="modules-status" class="history-status" role="status"></p>
       <div class="modal-actions"><button class="modal-btn cancel" type="button" onclick="closeModules()">Close</button></div>
+    </div>
+  </div>
+
+  <!-- UNKNOWN PEOPLE -->
+  <div class="modal-overlay" id="unknowns-modal" onclick="if(event.target===this)closeUnknowns()">
+    <div class="modal x-modal" role="dialog" aria-modal="true" aria-labelledby="unknowns-title">
+      <div class="modal-title" id="unknowns-title">Unknown people</div>
+      <p class="x-note" style="margin-top:-12px">Deleting removes the person's picture, saved face and body data, and log entries. If they are seen again they get a new number.</p>
+      <div id="unknowns-list" class="mod-list"><div class="placeholder">Loading&hellip;</div></div>
+      <p id="unknowns-status" class="history-status" role="status"></p>
+      <div class="modal-actions">
+        <button class="modal-btn cancel" type="button" id="unknowns-delete-all" style="color:var(--red)" onclick="deleteUnknown(null,this)">Delete all</button>
+        <button class="modal-btn cancel" type="button" onclick="closeUnknowns()">Close</button>
+      </div>
     </div>
   </div>
 
@@ -2575,9 +2607,9 @@ async function deleteDataset(id){
 }
 // Non-technical users pick a training time; it fills in the technical settings.
 const TRAIN_PRESETS={
-  quick:{detection:{epochs:15,batch:8,base:'yolo11n.pt'},violence:{epochs:5,batch:4}},
-  normal:{detection:{epochs:50,batch:8,base:'yolo11n.pt'},violence:{epochs:12,batch:4}},
-  best:{detection:{epochs:100,batch:8,base:'yolo11s.pt'},violence:{epochs:25,batch:4}},
+  quick:{detection:{epochs:12,batch:16,base:'yolo11s.pt'},violence:{epochs:5,batch:4}},
+  normal:{detection:{epochs:40,batch:16,base:'yolo11s.pt'},violence:{epochs:12,batch:4}},
+  best:{detection:{epochs:100,batch:16,base:'yolo11s.pt'},violence:{epochs:25,batch:4}},
 };
 function selectedDataset(){ return trainingData.datasets.find(d=>d.id===document.getElementById('tr-dataset').value); }
 function syncTrainForm(){
@@ -2598,7 +2630,7 @@ function showTrainEstimate(){
   if(!data){ el.textContent='Add your examples in step 1 first.'; return; }
   // Seconds per example per round, measured on this project's RTX 3070 laptop with the cameras running.
   const violence=data.type==='violence', count=violence?data.clips:data.images;
-  const each=violence?0.035:document.getElementById('tr-base').value==='yolo11n.pt'?0.011:0.022;
+  const each=violence?0.035:document.getElementById('tr-base').value==='yolo11n.pt'?0.011:0.018;
   const minutes=Math.max(1,Math.round(count*Number(document.getElementById('tr-epochs').value)*each/60));
   const time=minutes<60?`${minutes} minute${minutes===1?'':'s'}`:`${(minutes/60).toFixed(1)} hours`;
   el.textContent=`Roughly ${time} at most. It stops by itself when it is no longer improving. The live cameras may be slower while it trains.`;
@@ -2635,7 +2667,8 @@ function violenceReport(j){
 function jobReport(j){
   const r=j.report; if(!r) return '';
   if(r.type==='violence') return violenceReport(j);
-  const summary=`<div class="x-counts">${verdictBadge(r)}</div><p class="tr-plain">On pictures it had not seen, it finds about <strong>${outOf100(r.recall)} of every 100</strong> objects, and about <strong>${outOf100(r.precision)} of every 100</strong> detections are right. ${escHtml(r.advice)}</p>`;
+  const judged=r.accuracy!=null?`It judged <strong>${outOf100(r.accuracy)} of every 100</strong> new pictures correctly`+(r.pictures_empty?`, with ${r.false_alarms} false alarm${r.false_alarms===1?'':'s'} on ${r.pictures_empty} pictures that show nothing`:'')+'. ':'';
+  const summary=`<div class="x-counts">${verdictBadge(r)}</div><p class="tr-plain">${judged}On pictures it had not seen, it finds about <strong>${outOf100(r.recall)} of every 100</strong> objects, and about <strong>${outOf100(r.precision)} of every 100</strong> detections are right. ${escHtml(r.advice)}</p>`;
   if(!openReports.has(j.id)) return summary+detailsButton(j,false);
   const badges=`<div class="x-counts"><span class="x-badge info">mAP50 ${fmtPct(r.map50)}</span><span class="x-badge info">precision ${fmtPct(r.precision)}</span><span class="x-badge info">recall ${fmtPct(r.recall)}</span><span class="x-badge">${r.inference_ms} ms / image</span><span class="x-badge">${r.epochs_run} epochs · ${fmtDuration(r.train_seconds)}</span><span class="x-badge">${escHtml(j.base_model)} · ${j.imgsz}px</span></div>`;
   const rows=r.per_class.map(c=>`<tr><td>${escHtml(c.class)}</td><td>${fmtPct(c.precision)}</td><td>${fmtPct(c.recall)}</td><td>${fmtPct(c.map50)}</td><td>${escHtml(c.note||'')}</td></tr>`).join('');
@@ -2731,6 +2764,8 @@ async function deleteCustomModel(id){
 
 // ==== Modules (feature switches) ====
 let moduleState={};
+let modulesRetry=null;
+const ENGINE_OFF='The AI engine is not running, so nothing can be switched yet.';
 const MODULE_TABS={attendance:['attendance'],exam:['exam'],recordings:['recording','appearance_search']};
 function moduleOn(key){return moduleState[key]!==false;}
 function applyModules(list){
@@ -2742,11 +2777,32 @@ function applyModules(list){
     if(btn) btn.classList.toggle('mod-off-hidden',hide);
     if(hide&&isActiveTab(tab)) showDashTab('live');
   }
+  if(Array.isArray(list)) renderQuickModules(list);
   if(Array.isArray(list)&&document.getElementById('modules-modal').classList.contains('open')) renderModules(list);
 }
+// Live tab: one switch each for guns/knives, violence and every trained detector.
+function renderQuickModules(list){
+  const parentOn=key=>!key||list.some(m=>m.key===key&&m.enabled);
+  document.getElementById('quick-modules').innerHTML=list
+    .filter(m=>m.key==='weapon'||m.key==='violence'||m.parent==='custom_detectors')
+    .map(m=>{
+      const on=m.enabled&&parentOn(m.parent);
+      return `<label class="quick-mod${on?'':' off'}"><span>${escHtml(m.label)}</span><span class="mod-switch"><input type="checkbox" data-key="${escHtml(m.key)}" data-parent="${escHtml(m.parent||'')}" ${on?'checked':''} onchange="setModule(this,'quick-status')" aria-label="${escHtml(m.label)}"><i></i></span></label>`;
+    }).join('');
+}
 async function loadModules(){
-  try{ const list=await api('/api/modules'); applyModules(list); return list; }
-  catch(_){ return null; }
+  const quick=document.getElementById('quick-status');
+  clearTimeout(modulesRetry);
+  try{
+    const list=await api('/api/modules'); applyModules(list);
+    if(quick.textContent===ENGINE_OFF) quick.textContent='';
+    return list;
+  }catch(_){
+    // The engine may still be starting: keep trying until the switches can be shown.
+    document.getElementById('quick-modules').innerHTML=''; quick.textContent=ENGINE_OFF;
+    modulesRetry=setTimeout(loadModules,8000);
+    return null;
+  }
 }
 function renderModules(list){
   // Children (one per trained detector) are listed under their parent switch,
@@ -2771,22 +2827,86 @@ async function openModules(){
   else document.getElementById('modules-list').innerHTML='<div class="placeholder">The AI engine is not reachable. Start it, then try again.</div>';
 }
 function closeModules(){ document.getElementById('modules-modal').classList.remove('open'); }
-async function setModule(input){
-  const status=document.getElementById('modules-status');
+async function setModule(input,statusId='modules-status'){
+  const status=document.getElementById(statusId);
+  const changes={[input.dataset.key]:input.checked};
+  if(input.checked&&input.dataset.parent) changes[input.dataset.parent]=true; // a trained detector needs its main switch
   input.disabled=true; status.textContent='Saving…';
   try{
-    const list=await api('/api/modules',{method:'PUT',body:{[input.dataset.key]:input.checked}});
+    const list=await api('/api/modules',{method:'PUT',body:changes});
     applyModules(list); status.textContent='Saved.';
   }catch(e){
     input.checked=!input.checked; status.textContent=e.message;
   }finally{ input.disabled=false; }
 }
 
+// ---- Unknown people: list, delete one, delete all ----
+async function openUnknowns(){
+  document.getElementById('unknowns-modal').classList.add('open');
+  document.getElementById('unknowns-status').textContent='';
+  await loadUnknowns();
+}
+function closeUnknowns(){ document.getElementById('unknowns-modal').classList.remove('open'); }
+async function loadUnknowns(){
+  const root=document.getElementById('unknowns-list');
+  let list;
+  try{ list=await api('/api/unknowns'); }
+  catch(e){ root.innerHTML=`<div class="placeholder">${escHtml(e.message)}</div>`; return; }
+  document.getElementById('unknowns-title').textContent=`Unknown people (${list.length})`;
+  document.getElementById('unknowns-delete-all').disabled=!list.length;
+  if(!list.length){ root.innerHTML='<div class="placeholder">No unknown people.</div>'; return; }
+  root.replaceChildren(...list.map(u=>{
+    const id=u.global_id||u.tracker_id||'';
+    const row=document.createElement('div'); row.className='unk-row';
+    const img=document.createElement('img'); img.alt='Picture of '+id; img.loading='lazy';
+    img.src='/api/unknowns/snapshot/'+encodeURIComponent(id)+'?t='+encodeURIComponent(u.first_seen||'');
+    img.addEventListener('error',()=>img.replaceWith(Object.assign(document.createElement('span'),{className:'unk-nopic',textContent:'👤'})),{once:true});
+    const text=document.createElement('span'); text.className='mod-text';
+    const seen=u.last_seen?new Date(u.last_seen).toLocaleString():'—';
+    text.append(Object.assign(document.createElement('strong'),{textContent:id}),
+      Object.assign(document.createElement('span'),{textContent:`Last seen ${seen} · ${(u.cameras_seen||[]).map(camLabel).join(', ')||'—'}`}));
+    const button=Object.assign(document.createElement('button'),{className:'reset-btn',type:'button',textContent:'Delete'});
+    button.addEventListener('click',()=>deleteUnknown(id,button));
+    row.append(img,text,button); return row;
+  }));
+}
+async function deleteUnknown(id,button){
+  if(!confirm(id?`Delete ${id}? This cannot be undone.`:'Delete ALL unknown people, with their pictures and log entries? This cannot be undone.')) return;
+  const status=document.getElementById('unknowns-status');
+  button.disabled=true; status.textContent='Deleting…';
+  try{
+    const d=await api('/api/unknowns'+(id?'/'+encodeURIComponent(id):''),{method:'DELETE'});
+    status.textContent=id?`${id} deleted.`:`${d.people} unknown people deleted.`;
+  }catch(e){ status.textContent=e.message; }
+  button.disabled=false;
+  await loadUnknowns();
+}
+// ---- Restart the cameras and AI engine ----
+let restarting=false;
+async function restartSystem(){
+  if(restarting||!confirm('Restart the cameras and AI engine? Video stops for about a minute. A running recording or exam is saved first.')) return;
+  const button=document.getElementById('restart-btn'), label=button.innerHTML;
+  restarting=true; button.disabled=true; button.textContent='Restarting…';
+  try{
+    await api('/api/system/restart',{method:'POST',body:{}});
+    addAlert('info','Restarting','The cameras will be back in about a minute.');
+    const until=Date.now()+180000; let online=false;
+    await new Promise(r=>setTimeout(r,8000));
+    while(!online&&Date.now()<until){
+      try{ online=Object.values(await api('/api/cameras/health')).some(c=>c.status==='online'); }catch(_){}
+      if(!online) await new Promise(r=>setTimeout(r,2500));
+    }
+    if(!online) throw new Error('No camera came back after 3 minutes. Check that the cameras are connected.');
+    location.reload();
+  }catch(e){ addAlert('danger','Restart problem',escHtml(e.message)); }
+  restarting=false; button.disabled=false; button.innerHTML=label;
+}
+
 let socketInited=false;
 function initSocket(){
   if(socketInited) return; socketInited=true;
   document.addEventListener('pointerdown',unlockAlertAudio);
-  document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closeModules(); toggleNavMenu(false); } });
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closeModules(); closeUnknowns(); toggleNavMenu(false); } });
   document.addEventListener('click',e=>{ if(!e.target.closest('#nav-menu')) toggleNavMenu(false); });
   renderSoundToggle();
   const socket=io({transports:['websocket'],reconnection:true,reconnectionDelay:500});
@@ -2801,6 +2921,16 @@ function initSocket(){
     // One person had two unknown IDs; the older one is kept everywhere.
     document.querySelectorAll('#log-body .log-name').forEach(el=>{ if(el.textContent===m.drop) el.textContent=m.keep; });
     addAlert('info','Unknown IDs merged',escHtml(`${m.drop} is the same person as ${m.keep}; the log now shows ${m.keep}.`));
+  });
+  socket.on('unknowns_deleted',m=>{
+    document.querySelectorAll('#log-body .log-item').forEach(el=>{
+      const name=el.querySelector('.log-name')?.textContent||'';
+      if(m.id?name===m.id:el.querySelector('.log-dot.unknown')) el.remove();
+    });
+    logCount=document.querySelectorAll('#log-body .log-item').length;
+    if(!logCount) clearLog();
+    unknownAlertedAt.clear(); loadStats();
+    if(document.getElementById('unknowns-modal').classList.contains('open')) loadUnknowns();
   });
   let sightingRefresh=null;
   socket.on('sightings',()=>{ if(!isActiveTab('attendance')) return; clearTimeout(sightingRefresh); sightingRefresh=setTimeout(()=>{ loadAttendanceToday(); if(document.getElementById('att-date').value===todayLocal()) loadAttendanceReport(true); },1500); });

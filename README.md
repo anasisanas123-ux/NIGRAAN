@@ -18,7 +18,7 @@ logs, alerts and reports.
   ID (`UNK-001`, `UNK-002`, ...) that stays the same when they come back.
 - Several people in view each keep their own ID, including look-alikes such as
   siblings.
-- Person tracking (YOLOv8 + BoT-SORT) and body re-identification (OSNet) keep a
+- Person tracking (YOLO11s fine-tuned for high cameras and crowds, + BoT-SORT) and body re-identification (fine-tuned OSNet) keep a
   person's identity while their face is turned away.
 - Works with USB webcams and IP/CCTV cameras (RTSP).
 - Recognition zones: draw an area on a camera, and only people inside it are
@@ -49,7 +49,7 @@ restricted areas, expired-visitor alerts, and violence and weapon detection
 | Part | Technology |
 |---|---|
 | AI engine | Python 3.11, Flask (port 5001), OpenCV, PyTorch, ONNX Runtime GPU |
-| Models | InsightFace antelopev2, YOLOv8s + BoT-SORT, OSNet (torchreid), X3D-M (violence), YOLO11s (weapons), CLIP (appearance search) |
+| Models | InsightFace antelopev2, YOLO11s (fine-tuned) + BoT-SORT, OSNet (torchreid, fine-tuned), X3D-M (violence), YOLO11s (weapons), CLIP (appearance search) |
 | Dashboard | Node.js, Express, Socket.IO (port 3000) |
 | Database | MongoDB |
 
@@ -116,7 +116,7 @@ provides the same module, so this message is expected.
 </details>
 
 YOLO and InsightFace weights download automatically on first start. Weapon and
-violence models are optional; see `docs/`.
+violence models are optional; see `docs/`. Measured results are in `docs/ACCURACY.md`.
 
 ## Start
 
@@ -154,8 +154,11 @@ None of these change face recognition, Re-ID or tracking.
 | Appearance search | **Recordings** tab | Search recordings or uploaded videos by description ("red hoodie", "glasses"), clothing colour, or a photo (face + look). Runs in `search_service.py`, which the dashboard starts on demand on 127.0.0.1:5002. CLIP weights (~600 MB) download into `data/models/clip` on first use. |
 | Exam mode | **Exam** tab, opens its own window | Flags a visible phone, looking around, leaving a seat, and students too close, with snapshots and a saved report in `data/exams/` (reports can be deleted). Face recognition is paused on the exam camera while the exam runs; students are numbered by seat (S1, S2, ...). The pose model downloads on first use (~6 MB). Thresholds are `EXAM_*` in `config.py`. |
 | Restricted areas | **Set zones** under a camera; log on the **Zones** tab | Each area is always closed or open during set hours. While closed, anyone inside is alerted and logged (entry, exit, people, snapshot) in `data/restricted_log/`. Uses its own person detector, so it works without recognition and outside the recognition zone. |
+| Unknown people | **Unknowns** in the top bar | See unknown people with their pictures; delete one or all (pictures, face and body data, log entries) |
+| Restart | **Restart** in the top bar | Restart the cameras and AI engine, also after a crash; a running recording or exam is saved first |
+| Detection switches | **Live** tab, above the cameras | One switch each for weapon detection, violence detection and every trained detector (hard hat, fire and smoke, ...). They change the same settings as the Modules window. |
 | Modules | **⚙ Modules** in the top bar | Switch optional features on or off (weapon, violence, restricted areas, rapid movement, expired visitor, attendance, exam, recording, appearance search, custom detectors, gait). A switched-off feature stops analysing frames and its pages are hidden. Saved in `data/module_settings.json`. |
-| Custom detector training | **Training** tab | Upload a labelled YOLO zip (Roboflow/Kaggle export) for objects such as hard hats, vests, guns or ID cards, or a zip of `Fight/` and `NonFight/` video clips for violence. Labels are checked, a 70/20/10 split is made if needed, training runs with live progress, and a report scores the model on held-out data. Deploy it to the cameras, choose which classes alert, and roll back to any version. Runs in `trainer_service.py` (127.0.0.1:5003, started on demand) or on another GPU machine (`TRAINER_URL` in `dashboard/.env`). Data in `data/training/` and `data/custom_models/`. |
+| Custom detector training | **Training** tab | Upload a labelled YOLO zip (Roboflow/Kaggle export) for objects such as hard hats, vests, guns or ID cards, or a zip of `Fight/` and `NonFight/` video clips for violence. Labels are checked, a 70/20/10 split is made if needed, training runs with live progress, and a report says how many of every 100 new pictures it judged correctly and picks the alert level. Deploy it to the cameras, choose which classes alert, and roll back to any version. Runs in `trainer_service.py` (127.0.0.1:5003, started on demand) or on another GPU machine (`TRAINER_URL` in `dashboard/.env`). Data in `data/training/` and `data/custom_models/`. |
 | Expired visitor alert | automatic | A checked-out or expired visitor seen again raises an alert. Their face data is kept in `data/visitor_watchlist/` for `VISITOR_WATCHLIST_KEEP_DAYS` (7) days, then deleted. |
 
 ## Layout
@@ -175,7 +178,7 @@ None of these change face recognition, Re-ID or tracking.
 | `tests/` | Automated offline regressions |
 | `scripts/` | Setup, model download, restart and diagnostic utilities |
 | `docs/` | Setup, recognition, behavior and evaluation guides; `docs/report/` has the project and viva guide, presentation, script and report corrections |
-| `models/` | OSNet Re-ID weights (downloaded by setup) |
+| `models/` | OSNet Re-ID weights: the original (downloaded by setup) and `osnet_nigraan_multicam.pth` (fine-tuned; used when present) |
 | `data/` | Persistent galleries, enrollment images, local models and logs |
 
 Occasional-use scripts, run from the project folder: `tools/enroll_from_cctv.py`, `tools/capture_from_cctv.py` and `tools/check_embeddings.py`
@@ -190,9 +193,10 @@ Earlier versions and removed legacy code are in the Git history.
 - AI analysis runs at most `AI_MAX_FPS=12` times per second per camera, which
   leaves CPU free for the dashboard and the optional models. The video preview
   is not limited by this.
-- Face checks are limited to once every `FACE_INFERENCE_INTERVAL=0.2` seconds
+- Face checks are limited to once every `FACE_INFERENCE_INTERVAL=0.1` seconds
   per camera; person tracking continues between those checks. Confirmation still
-  requires three matching observations using distinct source frames.
+  requires three matching observations using distinct source frames, or two when
+  both are clear and score at least `FACE_STRONG_MATCH=0.75`.
 - USB cameras request 25 FPS at the configured resolution. `USB_CAMERA_MJPEG`
   is enabled because uncompressed YUY2 limits many USB webcams to 5-10 FPS at
   720p/1080p; it falls back to the default format if MJPEG capture fails.

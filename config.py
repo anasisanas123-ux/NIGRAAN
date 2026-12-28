@@ -91,7 +91,14 @@ RECOGNITION_THRESHOLD = 0.60
 FACE_POSSIBLE_ENROLLED_SCORE = 0.45
 FACE_POSSIBLE_MIN_CONFIDENCE = 0.40
 FACE_POSSIBLE_MIN_SIZE = 40
-FACE_MATCH_MIN_SIZE = 60
+FACE_MATCH_MIN_SIZE = 40
+# Faces under FACE_SMALL_SIZE can confirm an enrolled person with a stronger
+# score and lead, but never create an unknown. Measured 2026-12-28 on 174 faces of
+# 40-60 pixels: other people scored at most 0.47, the right person 0.65 or more
+# in about half. Waiting for 60 pixels left people unnamed for 0.2-1.7 s.
+FACE_SMALL_SIZE = 60
+FACE_SMALL_MATCH_THRESHOLD = 0.65
+FACE_SMALL_MIN_MARGIN = 0.08
 FACE_ENROLL_MIN_SIZE = 80
 FACE_QUALITY_CONFIDENCE = 0.65
 FACE_MIN_SHARPNESS = 8.0
@@ -116,9 +123,19 @@ FACE_SIDE_MATCH_THRESHOLD = 0.65
 FACE_MIN_MARGIN = 0.05
 FACE_SIDE_MIN_MARGIN = 0.08
 FACE_CONFIRM_OBSERVATIONS = 3
+# Two matches this strong are enough. An enrolled person's unenrolled brother
+# scored at most 0.59.
+FACE_STRONG_MATCH = 0.75
 FACE_CROP_MAX_REGIONS = 4
 FACE_CROP_INTERVAL = 0.8
-FACE_INFERENCE_INTERVAL = 0.2
+FACE_INFERENCE_INTERVAL = 0.10
+# After a face check that took N ms, track people for at least this many times
+# N ms before the next one. Face checks on every frame cut tracking to 1.5
+# frames per second with five people in view, and people swapped IDs.
+FACE_MAX_LOAD = 1.5
+# Input size of the whole-frame face pass (close-up person crops find the
+# smaller faces): 960 takes 27 ms, 1280 took 45 ms.
+FACE_FRAME_DETECT_SIZE = 960
 
 FACE_DETECTION_CONFIDENCE = 0.75
 
@@ -127,25 +144,53 @@ EMBEDDING_SIZE = 512
 MIN_FACE_SIZE = 20
 
 
+# People detection. The model is YOLO11s fine-tuned on high-corner indoor cameras,
+# crowds and everyday pictures; without the file the standard YOLOv8s is used.
+PERSON_MODEL = os.path.join(DATA_DIR, 'models', 'person_nigraan_yolo11s.pt')
+PERSON_IMAGE_SIZE = 960   # 1280 missed people sitting close to a webcam and was slower
+PERSON_NMS_IOU = 0.60     # higher keeps both boxes when people overlap
+
 # ============================================================
 # BODY / UNKNOWN REID SETTINGS
 # ============================================================
 
-REID_SAME_CAMERA_THRESHOLD = 0.85
+# Measured 2026-12-27 on 32 people in three static MOT17 clips: the same person
+# scored 0.66-0.83 (5th-50th percentile), different people at most 0.69 (99th
+# percentile). The earlier 0.85 with a 0.12 margin recognised a returning
+# person in only 40% of the checks; no wrong person ranked first by 0.03.
+# OSNet fine-tuned on people seen by several high-corner cameras. On people from a
+# session it never saw, the right person ranked first on the other camera in 87%
+# of the checks (72% before). Without the file the original OSNet is used.
+BODY_REID_MODEL = os.path.join(BASE_DIR, 'models', 'osnet_nigraan_multicam.pth')
+REID_SAME_CAMERA_THRESHOLD = 0.78
 
-REID_CROSS_CAMERA_THRESHOLD = 0.88
+REID_CROSS_CAMERA_THRESHOLD = 0.80
 # Backward-compatible name for older call sites.
 REID_THRESHOLD = REID_CROSS_CAMERA_THRESHOLD
 
-REID_MIN_MARGIN = 0.12
+REID_MIN_MARGIN = 0.05
 
 REID_CONFIRM_FRAMES = 3
 
-REID_NEW_ID_FRAMES = 8
+REID_NEW_ID_FRAMES = 4
 # ...and the person must have been in view this long before a body-only new
-# unknown ID: the enrolled user, so close to the webcam that only eyes and
-# forehead were visible, was logged as unknown after about one second.
-REID_NEW_ID_MIN_SECONDS = 6.0
+# unknown ID.
+REID_NEW_ID_MIN_SECONDS = 1.2
+# Longer for someone filling this much of the picture height: the enrolled
+# user, so close to the webcam that only eyes and forehead were visible, was
+# logged as unknown after about one second.
+REID_CLOSE_UP_HEIGHT = 0.60
+REID_CLOSE_UP_MIN_SECONDS = 2.5
+# One person numbered separately on two cameras is merged when the average look
+# of both IDs is this close and nobody else is within the margin. Measured on
+# 1,670 pairs from 44 indoor scenes: 33% linked, 0.4% wrongly.
+REID_CROSS_MERGE_SCORE = 0.80
+REID_CROSS_MERGE_MARGIN = 0.06
+# Or, with at least this many people seen on each camera, a match that stands out
+# this clearly once each camera's average look (light, colours) is removed.
+REID_CROSS_MERGE_RELATIVE_SCORE = 0.75
+REID_CROSS_MERGE_RELATIVE_MARGIN = 0.25
+REID_CROSS_MERGE_RELATIVE_PEOPLE = 3
 
 REID_MAX_GALLERY_EMBEDDINGS = 20
 
@@ -153,9 +198,18 @@ REID_TRACK_TIMEOUT = 8.0
 
 REID_GALLERY_UPDATE_THRESHOLD = 0.72
 
-REID_NEW_PERSON_THRESHOLD = 0.50
+REID_NEW_PERSON_THRESHOLD = 0.58
 
-REID_SAMPLE_INTERVAL = 0.40
+# Scores between "new person" and "same person": decide after this many body
+# samples (0.2 s apart) instead of leaving the person as "Unknown".
+REID_UNSURE_SAMPLES = 13
+REID_UNSURE_MATCH_THRESHOLD = 0.70
+REID_UNSURE_MATCH_MARGIN = 0.04
+# Body samples older than this are not matched: people change clothes. The
+# face of an unknown person is still matched after any time.
+REID_BODY_MAX_AGE_HOURS = 4.0
+
+REID_SAMPLE_INTERVAL = 0.20
 
 REID_REVALIDATE_THRESHOLD = 0.55
 
@@ -194,7 +248,9 @@ VIOLENCE_MODEL_PATH = os.path.join(
 VIOLENCE_MODEL_THRESHOLD = 0.40
 VIOLENCE_MODEL_CONFIRM_WINDOWS = 2   # positive clips needed...
 VIOLENCE_MODEL_CONFIRM_WINDOW = 3    # ...among the last this many (about 3 s)
-VIOLENCE_MODEL_STRONG_SCORE = 0.75   # one clip this confident alerts at once
+VIOLENCE_MODEL_STRONG_SCORE = None   # a number (0-1) lets a single clip alert at once
+VIOLENCE_MODEL_MIN_PEOPLE = 2        # a fight needs at least two people in view
+VIOLENCE_MODEL_ZOOM_ON_PEOPLE = True  # also score a crop around the people (fights far from the camera)
 VIOLENCE_MODEL_SAMPLE_INTERVAL = 0.3  # 16 frames over ~5 s, like the RWF-2000 training clips
 VIOLENCE_MODEL_INFERENCE_INTERVAL = 1.0
 VIOLENCE_MODEL_ALERT_COOLDOWN = 20.0
@@ -202,11 +258,11 @@ VIOLENCE_MODEL_ALERT_COOLDOWN = 20.0
 # Separate local gun/knife detector; does not replace any existing model.
 WEAPON_MODEL_ENABLED = True
 WEAPON_MODEL_PATH = os.path.join(DATA_DIR, 'models', 'weapon_gun_knife_yolo11n.onnx')
-WEAPON_MODEL_THRESHOLDS = {'gun': 0.50, 'knife': 0.60}
+WEAPON_MODEL_THRESHOLDS = {'gun': 0.35, 'knife': 0.40}
 WEAPON_MODEL_INTERVAL = 0.5
-WEAPON_MODEL_CONFIRM_FRAMES = 2   # hits needed...
+WEAPON_MODEL_CONFIRM_FRAMES = 2   # hits needed, in about the same place...
 WEAPON_MODEL_CONFIRM_WINDOW = 4   # ...among the last this many checks (about 2 s)
-WEAPON_MODEL_STRONG_SCORE = 0.85  # one detection this confident alerts at once
+WEAPON_MODEL_STRONG_SCORE = None  # a number (0-1) lets a single hit this confident alert at once
 WEAPON_MODEL_COOLDOWN = 20.0
 
 

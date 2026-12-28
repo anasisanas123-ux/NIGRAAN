@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import threading
 import time
@@ -166,6 +167,7 @@ def custom_models():
             name=body.get("name", ""), weights_file=str(body.get("weights_file", "")),
             classes=body.get("classes"), metrics=body.get("metrics"), job_id=body.get("job_id"),
             dataset=body.get("dataset"), imgsz=int(body.get("imgsz") or 640), model_id=body.get("model_id"),
+            threshold=body.get("threshold"),
         )
     except KeyError:
         return {"success": False, "error": "Detector not found."}, 404
@@ -242,6 +244,14 @@ def camera_zones(cam_id):
 def set_identity_recognizer(recognizer):
     global identity_recognizer
     identity_recognizer = recognizer
+
+
+unknown_stores = None
+
+
+def set_unknown_stores(reid, faces, presence):
+    global unknown_stores
+    unknown_stores = (reid, faces, presence)
 
 
 def _is_local_request():
@@ -370,6 +380,46 @@ def _watch_visitor_before_removal(identity_id, reason):
         return
     reason = "expired" if str(reason).lower() == "expired" else "checked out"
     visitor_watchlist.add(identity_id, name or identity_id, np.asarray(embeddings), reason=reason)
+
+
+@app.route("/unknowns", methods=["DELETE"])
+@app.route("/unknowns/<global_id>", methods=["DELETE"])
+def delete_unknowns(global_id=None):
+    """Forget one unknown person, or all of them: body and face samples and pictures."""
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to delete unknown people."}, 403
+    if unknown_stores is None:
+        return {"success": False, "error": "Recognition engine is not ready."}, 503
+    if global_id is not None and not re.fullmatch(r"UNK-\d{1,6}", global_id):
+        return {"success": False, "error": "Unknown ID is not valid."}, 400
+    reid, faces, presence = unknown_stores
+    try:
+        if global_id is None:
+            removed = sorted(set(reid.clear()) | set(faces.identities()))
+        else:
+            global_id = reid.resolve(global_id)
+            removed = [global_id] if reid.remove(global_id) or faces.get_sample_count(global_id) else []
+        for identity in removed:
+            faces.remove(identity)
+            presence.forget_identity(identity)
+        return {"success": True, "data": {"removed": removed}}
+    except OSError as error:
+        return {"success": False, "error": f"Could not delete the files: {error}"}, 500
+
+
+@app.route("/restart", methods=["POST"])
+def restart_engine():
+    if not _is_local_request():
+        return {"success": False, "error": "Use the local dashboard to restart the engine."}, 403
+    from python_engine.restart import restart
+
+    def finish():
+        for camera in list(exam_monitor.active()):
+            exam_monitor.stop(camera)  # saves the report
+        recorder.stop_all()            # closes files so they stay playable
+
+    restart(before_exit=finish)
+    return {"success": True, "data": {"restarting": True}}
 
 
 @app.route("/sightings")
@@ -522,6 +572,7 @@ def update_analysis(cam_id, detections, source_shape, telemetry=None):
                 x1, y1, x2, y2 = [float(v) for v in box]
                 people.append([x1 / frame_width, y1 / frame_height, x2 / frame_width, y2 / frame_height])
         weapon_detector.set_people(cam_id, people)
+        violence_classifier.set_people(cam_id, people)  # a fight needs two people; also zooms in on them
     except Exception as error:
         print(f"[ADD-ON ERROR] {cam_id}: weapon person boxes: {type(error).__name__}: {error}")
     if module_settings.enabled("rapid_movement"):

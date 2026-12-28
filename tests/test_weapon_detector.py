@@ -46,9 +46,23 @@ class WeaponTests(unittest.TestCase):
         d._record_result('cam_b', [detection()], 6, now=6)
         self.assertEqual(d.snapshot(), [])
 
-    def test_very_confident_single_detection_alerts_at_once(self):
+    def test_one_very_confident_detection_is_not_enough(self):
         d = self.detector
-        d._record_result('cam_a', [detection(score=.9)], 1, now=1)
+        d._record_result('cam_a', [detection(score=.99)], 1, now=1)
+        self.assertEqual(d.snapshot(), [])
+        frame = np.zeros((100, 200, 3), np.uint8)
+        self.assertIs(d.annotate('cam_a', frame, now=1.2), frame)  # and no box is drawn
+
+    def test_detections_that_jump_around_do_not_alert(self):
+        d = self.detector
+        for moment, box in ((1, [.1, .1, .2, .2]), (1.5, [.6, .5, .7, .6]), (2, [.1, .8, .2, .9])):
+            d._record_result('cam_a', [{**detection(), 'box': box}], moment, now=moment)
+        self.assertEqual(d.snapshot(), [])
+
+    def test_a_weapon_moving_with_the_hand_still_alerts(self):
+        d = self.detector
+        for moment, x in ((1, .10), (1.5, .16)):
+            d._record_result('cam_a', [{**detection(), 'box': [x, .3, x + .08, .38]}], moment, now=moment)
         self.assertEqual(len(d.snapshot()), 1)
 
     def test_stale_result_does_not_alert_or_remain_on_video(self):
@@ -90,6 +104,7 @@ class WeaponTests(unittest.TestCase):
             self.assertLessEqual(len(d._pending), 4)
 
     def test_draw_uses_normalized_boxes_and_does_not_modify_original(self):
+        self.detector._record_result('cam_a', [detection()], .5, now=.5)
         self.detector._record_result('cam_a', [detection()], 1, now=1)
         frame = np.zeros((100, 200, 3), np.uint8)
         drawn = self.detector.annotate('cam_a', frame, now=1.2)

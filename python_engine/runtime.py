@@ -12,7 +12,8 @@ from python_engine.body_reid import BodyReID
 from python_engine.annotator import Annotator
 from python_engine.reid_manager import ReIDManager
 from python_engine.anonymous_face_reid import AnonymousFaceReID
-from python_engine.engine_api import start_engine, set_identity_recognizer
+from python_engine.engine_api import start_engine, set_identity_recognizer, set_unknown_stores
+from python_engine.restart import wait_for_previous
 from python_engine.runtime_context import RuntimeContext
 from python_engine.camera_worker import camera_worker
 from python_engine.frame_buffer import LatestCameraResults
@@ -22,6 +23,7 @@ from python_engine.display import run_display
 def main():
     # Resolve model/config paths consistently when launched from another folder.
     os.chdir(Path(__file__).resolve().parents[1])
+    wait_for_previous()  # after a restart: let the old engine release cameras and port
     if torch.cuda.is_available():
         torch.backends.cudnn.benchmark = True
         torch.backends.cudnn.deterministic = False
@@ -35,6 +37,7 @@ def main():
         annotator=Annotator(),
     )
     set_identity_recognizer(context.recognizer)
+    set_unknown_stores(context.reid, context.anonymous_face_reid, context.presence)
     threading.Thread(target=start_engine, daemon=True, name="engine-api").start()
     results = LatestCameraResults()
     started = 0

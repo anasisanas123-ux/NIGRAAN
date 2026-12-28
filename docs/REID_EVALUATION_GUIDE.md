@@ -32,13 +32,23 @@ The report compares the configured same-camera and cross-camera thresholds with
 a validation-only candidate. Review FAR (different people merged) and FRR (same
 person rejected) together before changing `REID_SAME_CAMERA_THRESHOLD` or
 `REID_CROSS_CAMERA_THRESHOLD` in `config.py`. The manager now reads these values
-directly; its current defaults remain 0.85 and 0.88.
+directly; its current defaults are 0.78 and 0.80, measured on
+2026-12-27. One person numbered separately on two cameras is merged using
+`REID_CROSS_MERGE_SCORE` and `REID_CROSS_MERGE_MARGIN`.
 
 The evaluator samples each video once per second and uses the local YOLO person
 detector to crop the largest person in each sampled frame. It also accepts
 pre-cropped body images. Keep each clip focused on one labeled person. Do not
 put frames from the same moments in both the enrollment gallery and validation
 set. If `yolov8s.pt` is stored elsewhere, pass its path with `--yolo-model`.
+
+## How fast an unknown person gets an ID
+
+Someone who clearly matches nobody gets an ID after `REID_NEW_ID_FRAMES` views and
+`REID_NEW_ID_MIN_SECONDS`. Someone who half resembles a numbered person, or fills most
+of the picture height, waits longer (`REID_UNSURE_SAMPLES`, `REID_CLOSE_UP_MIN_SECONDS`):
+deciding those quickly gave one person several IDs. Until then the video shows
+"Checking...".
 
 ## Re-ID inference changes
 

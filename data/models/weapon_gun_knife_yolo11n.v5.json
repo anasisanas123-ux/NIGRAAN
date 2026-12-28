@@ -1,0 +1,46 @@
+{
+  "source": "Weapons v5: YOLO11s trained on the v3 mix plus varied guns, knife scenes, zoomed crops and unarmed people. The file name is kept so nothing else has to change; the network is YOLO11s, not YOLO11n.",
+  "datasets": [
+    "Roboflow cctv-gun-vbxyt v1 (CC BY 4.0)",
+    "PranomVignesh/HandGuns (MIT)",
+    "fcakyon/gun-object-detection (CC BY 4.0)",
+    "Simuletic/cctv-knife-detection-dataset (CC BY-NC-SA 4.0, non-commercial)",
+    "SHWD people as no-weapon examples",
+    "AIRTLab unarmed training clips as no-weapon examples"
+  ],
+  "classes": {
+    "0": "gun",
+    "1": "knife"
+  },
+  "thresholds": {
+    "gun": 0.5,
+    "knife": 0.6
+  },
+  "new_video_test": {
+    "armed_clips": 26,
+    "weapon_correctly_marked": {
+      "new": 7,
+      "previous": 2
+    },
+    "unarmed_staged_clips_flagged_of_48": {
+      "new": 1,
+      "previous": 0
+    },
+    "cctv_clips_wrongly_flagged_of_42": {
+      "new": 2,
+      "previous": 6
+    }
+  },
+  "picture_test": {
+    "handguns_found": {
+      "new": 0.324,
+      "previous": 0.572
+    },
+    "no_weapon_flagged": {
+      "new": 0.002,
+      "previous": 0.004
+    }
+  },
+  "onnx_sha256": "b587728a3c4be1316740e61f095ecbc1552262ce5147ed9debb2cb1a4f1e6a92",
+  "previous_model": "weapon_gun_knife_yolo11n.dec26.onnx (thresholds gun 0.45, knife 0.50)"
+}

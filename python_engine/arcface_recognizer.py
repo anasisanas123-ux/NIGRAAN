@@ -34,6 +34,10 @@ class ArcFaceRecognizer:
             allowed_modules=['detection', 'recognition', 'landmark_3d_68'],
         )
         self.app.prepare(ctx_id=0, det_size=(1280, 1280))
+        # The same detector again, only for person crops. ONNX Runtime re-tunes a
+        # network every time its input size changes: switching one copy between
+        # 960 and 640 took 28 ms per call instead of 7.5 ms.
+        self.crop_detector = self._second_detector()
         self.inference_lock = threading.RLock()
         self.evidence = FaceEvidence()
         self.crop_times = {}
@@ -52,6 +56,17 @@ class ArcFaceRecognizer:
         self._build_matrix()
         print(f"ArcFaceRecognizer ready (SCRFD + ResNet100) â€” "
               f"{len(self.known_embeddings)} students loaded")
+
+    def _second_detector(self):
+        try:
+            from insightface.model_zoo import get_model
+            detector = get_model(self.app.det_model.model_file,
+                                 providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])
+            detector.prepare(0, input_size=self.CROP_DETECT_SIZE)
+            return detector
+        except Exception as error:  # slower, but the results are the same
+            print(f"[FACE] one detector for frames and crops: {type(error).__name__}: {error}")
+            return None
 
     def load_database(self):
         self.known_embeddings = {}
@@ -395,7 +410,9 @@ class ArcFaceRecognizer:
         # Keep coordinates in the original stream. Crops avoid shrinking small
         # faces in wide CCTV images; they do not synthesize missing detail.
         if self._can_detect_only():
-            boxes, keypoints = self.app.det_model.detect(frame, max_num=0, metric='default')
+            size = int(getattr(config, 'FACE_FRAME_DETECT_SIZE', 1280))
+            boxes, keypoints = self.app.det_model.detect(
+                frame, input_size=(size, size), max_num=0, metric='default')
             faces = self._analyse_faces(frame, boxes, keypoints)
         else:
             faces = list(self.app.get(frame))
@@ -444,7 +461,8 @@ class ArcFaceRecognizer:
         and a face the full-frame pass already identified is skipped instead of
         being identified a second time. Same models, so same results per face.
         """
-        boxes, keypoints = self.app.det_model.detect(
+        detector = getattr(self, 'crop_detector', None) or self.app.det_model
+        boxes, keypoints = detector.detect(
             crop, input_size=self.CROP_DETECT_SIZE, max_num=0, metric='default')
         offset = np.array([x1, y1, x1, y1])
         keep = []
@@ -466,8 +484,9 @@ class ArcFaceRecognizer:
         models. Anything smaller than FACE_POSSIBLE_MIN_SIZE or below
         FACE_POSSIBLE_MIN_CONFIDENCE is rejected by every later check before
         its embedding is read, so computing one was wasted work (in a crowd
-        that is most faces). Recognition runs as one batch: the same network
-        on the same aligned crops, so embeddings are unchanged.
+        that is most faces). Faces are identified one at a time: a different number of
+        faces per call made ONNX Runtime re-tune the network (104 ms per call
+        instead of 8 ms per face).
         """
         from insightface.app.common import Face
         from insightface.utils import face_align
@@ -493,9 +512,8 @@ class ArcFaceRecognizer:
         if recognizer is not None and usable:
             size = recognizer.input_size[0]
             crops = [face_align.norm_crop(image, landmark=face.kps, image_size=size) for face in usable]
-            features = recognizer.get_feat(crops)
-            for face, feature in zip(usable, features):
-                face.embedding = feature.flatten()
+            for face, crop in zip(usable, crops):
+                face.embedding = recognizer.get_feat([crop])[0].flatten()
         return faces
 
     @staticmethod
@@ -530,6 +548,8 @@ class ArcFaceRecognizer:
                     continue
 
                 emb  = face.embedding
+                if emb is None:  # right at the size limit: found, but never analysed
+                    continue
                 norm = np.linalg.norm(emb)
                 if not np.isfinite(emb).all() or not np.isfinite(norm) or norm <= 0:
                     continue
@@ -542,7 +562,11 @@ class ArcFaceRecognizer:
                 # Soft or side-view frames can confirm a strong existing identity,
                 # but must not contaminate anonymous face galleries with weak
                 # embeddings.
-                if (assessment['soft'] or assessment.get('side')) and not is_known:
+                if (assessment['soft'] or assessment.get('side') or assessment.get('small')) and not is_known:
+                    if assessment.get('small'):  # as before for a face too small to read
+                        held = self._possible_enrolled(face, frame_bgr, cam_id)
+                        if held is not None:
+                            possible.append(held)
                     continue
                 with self.gallery_lock:
                     role = self.known_roles.get(best_id, 'student') if is_known else 'unknown'
@@ -568,6 +592,8 @@ class ArcFaceRecognizer:
                     'embedding':  emb.astype(np.float32).copy(),
                     'face_crop':  frame_bgr[y1:y2, x1:x2],
                     'face_angle': assessment.get('angle'),
+                    'strong_match': bool(is_known and assessment['reason'] == 'clear'
+                                         and best_score >= getattr(config, 'FACE_STRONG_MATCH', 0.75)),
                     'body_crop':  None,
                     'tracker_id': None,
                     'global_id':  None,
@@ -575,7 +601,7 @@ class ArcFaceRecognizer:
                 })
             if cam_id:
                 accepted = self.evidence.confirm(cam_id,
-                    [(r['bbox'], r['student_id']) for r in results],
+                    [(r['bbox'], r['student_id'], r['strong_match']) for r in results],
                     self.gallery_version, config.FACE_CONFIRM_OBSERVATIONS)
                 for result, confirmed in zip(results, accepted):
                     result['identity_pending'] = result['is_known'] and not confirmed

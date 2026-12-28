@@ -1,6 +1,6 @@
 const http = require('http');
 
-function requestEngine(method, endpoint, payload) {
+function requestEngine(method, endpoint, payload, timeout = 60000) {
   return new Promise((resolve, reject) => {
     const body = payload === undefined ? null : Buffer.from(JSON.stringify(payload));
     const request = http.request({
@@ -8,7 +8,7 @@ function requestEngine(method, endpoint, payload) {
       port: Number(process.env.PYTHON_ENGINE_PORT || 5001),
       path: endpoint,
       method,
-      timeout: 60000,
+      timeout,
       headers: body ? {
         'Content-Type': 'application/json',
         'Content-Length': body.length,

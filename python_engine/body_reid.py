@@ -39,6 +39,10 @@ class BodyReID:
             "models",
             "osnet_x1_0_msmt17_combineall_256x128_amsgrad_ep150_stp60_lr0.0015_b64_fb10_softmax_labelsmooth_flip_jitter.pth",
         )
+        # The version fine-tuned on people seen by several high cameras, if present.
+        tuned = getattr(config, "BODY_REID_MODEL", None)
+        if tuned and os.path.exists(tuned):
+            self.model_path = tuned
         if not os.path.exists(self.model_path):
             raise FileNotFoundError("\nOSNet Re-ID checkpoint not found:\n" f"{self.model_path}")
 
@@ -80,7 +84,7 @@ class BodyReID:
         print("\n========================================")
         print("BodyReID ready")
         print("Model      : OSNet x1.0")
-        print("Dataset    : MSMT17 combineall")
+        print("Dataset    : MSMT17" + (" + multi-camera fine-tuning" if self.model_path == tuned else " combineall"))
         print("Checkpoint : " + os.path.basename(self.model_path))
         print(f"Device     : {self.device}")
         print("========================================\n")

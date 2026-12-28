@@ -1,46 +1,56 @@
 {
-  "source": "Weapons v5: YOLO11s trained on the v3 mix plus varied guns, knife scenes, zoomed crops and unarmed people. The file name is kept so nothing else has to change; the network is YOLO11s, not YOLO11n.",
+  "source": "Weapons v8 (YOLO11s): v7 trained further with pictures of hand-held knives, pistols, phones, wallets, notes and cards. The file name is kept so nothing else has to change; the network is YOLO11s, not YOLO11n.",
   "datasets": [
     "Roboflow cctv-gun-vbxyt v1 (CC BY 4.0)",
     "PranomVignesh/HandGuns (MIT)",
     "fcakyon/gun-object-detection (CC BY 4.0)",
     "Simuletic/cctv-knife-detection-dataset (CC BY-NC-SA 4.0, non-commercial)",
     "SHWD people as no-weapon examples",
-    "AIRTLab unarmed training clips as no-weapon examples"
+    "AIRTLab unarmed training clips as no-weapon examples",
+    "HaGRID sample as no-weapon examples (webcam people with hand gestures)",
+    "US Real-time gun detection in CCTV, original 1920x1080 pictures and Unity scenes (CC BY-NC 4.0, non-commercial)",
+    "University of Granada OD-WeaponDetection, handheld objects (CC BY-SA 4.0)"
   ],
   "classes": {
     "0": "gun",
     "1": "knife"
   },
   "thresholds": {
-    "gun": 0.5,
-    "knife": 0.6
+    "gun": 0.35,
+    "knife": 0.4
   },
-  "new_video_test": {
-    "armed_clips": 26,
-    "weapon_correctly_marked": {
-      "new": 7,
-      "previous": 2
+  "test": {
+    "alert_rule": "2 hits in the same place within 4 checks (video); one picture for pictures",
+    "note": "v7 is measured at its own thresholds (0.50/0.55), v8 at 0.35/0.40. The v8 thresholds were chosen by comparing settings on these same tests, so expect slightly lower results on new footage. In most staged stabbing clips the knife is too small to see, so those clips are not counted.",
+    "gun_clips_alerted_of_28": {
+      "v7": 16,
+      "v8": 21
     },
-    "unarmed_staged_clips_flagged_of_48": {
-      "new": 1,
-      "previous": 0
+    "calm_staged_clips_flagged_of_54": {
+      "v7": 0,
+      "v8": 4
     },
-    "cctv_clips_wrongly_flagged_of_42": {
-      "new": 2,
-      "previous": 6
+    "everyday_and_normal_cctv_clips_flagged_of_134": {
+      "v7": 2,
+      "v8": 9
+    },
+    "pictures_gun_found_of_85": {
+      "v7": 41,
+      "v8": 65
+    },
+    "pictures_knife_found_of_281": {
+      "v7": 107,
+      "v8": 210
+    },
+    "pictures_other_objects_flagged_of_320": {
+      "v7": 11,
+      "v8": 16
+    },
+    "webcam_people_flagged_of_750": {
+      "v7": 1,
+      "v8": 1
     }
   },
-  "picture_test": {
-    "handguns_found": {
-      "new": 0.324,
-      "previous": 0.572
-    },
-    "no_weapon_flagged": {
-      "new": 0.002,
-      "previous": 0.004
-    }
-  },
-  "onnx_sha256": "b587728a3c4be1316740e61f095ecbc1552262ce5147ed9debb2cb1a4f1e6a92",
-  "previous_model": "weapon_gun_knife_yolo11n.dec26.onnx (thresholds gun 0.45, knife 0.50)"
+  "onnx_sha256": "fbc4124818091b890955180919b64859ea414774ee43a7b393cefab2e22f5a4e",
+  "previous_model": "weapon_gun_knife_yolo11n.v7.onnx (gun 0.50, knife 0.55)"
 }

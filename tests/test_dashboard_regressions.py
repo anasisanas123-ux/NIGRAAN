@@ -143,14 +143,13 @@ class IdentityTests(unittest.TestCase):
         self.assertFalse(update_pending_hold(holds, 'cam_a_1', None, 10.6, 2.))
 
 
-    def test_live_camera_waits_for_three_matches_and_resets_after_gallery_change(self):
+    def test_live_camera_waits_for_two_strong_matches_and_resets_after_gallery_change(self):
         self.enroll()
         image = clear_image(120, 120)
         first = self.rec.detect_and_recognize(image, cam_id='cam_a')[0]
         self.assertFalse(first['is_known'])
         self.assertTrue(first['identity_pending'])
         self.assertIsNone(first['student_id'])
-        self.assertFalse(self.rec.detect_and_recognize(image, cam_id='cam_a')[0]['is_known'])
         self.assertTrue(self.rec.detect_and_recognize(image, cam_id='cam_a')[0]['is_known'])
         self.rec.gallery_version += 1
         self.assertFalse(self.rec.detect_and_recognize(image, cam_id='cam_a')[0]['is_known'])
@@ -245,10 +244,62 @@ class BehaviorTests(unittest.TestCase):
         classifier._record_score('cam_a', .9)
         self.assertEqual(len(classifier.snapshot()), 1)  # cooldown
 
-    def test_very_confident_violence_window_alerts_at_once(self):
+    def test_one_very_confident_violence_window_is_not_enough(self):
         classifier = ViolenceClassifier('unused.pt', threshold=.4)
-        classifier._record_score('cam_a', .8)
+        classifier._record_score('cam_a', .99)
+        self.assertEqual(classifier.snapshot(), [])
+
+    def test_one_person_moving_suddenly_is_never_a_fight(self):
+        classifier = ViolenceClassifier('unused.pt', threshold=.4)
+        classifier.set_people('cam_a', 1)
+        for _ in range(4):
+            classifier._record_score('cam_a', .95)
+        self.assertEqual(classifier.snapshot(), [])
+        classifier.set_people('cam_a', 2)
+        for _ in range(2):
+            classifier._record_score('cam_a', .95)
         self.assertEqual(len(classifier.snapshot()), 1)
+
+    def test_a_picture_too_poor_to_find_anybody_does_not_block_a_fight(self):
+        classifier = ViolenceClassifier('unused.pt', threshold=.4)
+        classifier.set_people('cam_a', 0)
+        for _ in range(3):
+            classifier._record_score('cam_a', .95)
+        self.assertEqual(len(classifier.snapshot()), 1)
+
+    def test_violence_crop_keeps_everyone_and_the_cameras_shape(self):
+        x1, y1, x2, y2 = ViolenceClassifier._people_region([(.0, .4, .1, .6), (.15, .4, .2, .6)], 1920, 1080)
+        self.assertEqual(x1, 0)  # people at the edge: the crop is moved inside the picture
+        self.assertTrue(x2 >= .2 * 1920 and y1 <= .4 * 1080 and y2 >= .6 * 1080)
+        self.assertAlmostEqual((x2 - x1) / (y2 - y1), 1920 / 1080, delta=.02)
+        self.assertIsNone(ViolenceClassifier._people_region([], 1920, 1080))
+        self.assertIsNone(ViolenceClassifier._people_region([(0, 0, 1, 1)], 1920, 1080))  # nothing to zoom in on
+
+    def test_violence_score_is_the_higher_of_picture_and_zoom(self):
+        classifier = ViolenceClassifier('unused.pt', zoom_on_people=True)
+        import torch
+        classifier._torch = torch
+        shapes = []
+        def preprocess(frames, _torch, _device):
+            shapes.append(frames[0].shape[1])
+            return frames
+        classifier._preprocess = preprocess
+        classifier._model = lambda clip: torch.tensor([[.2, .8]] if clip[0].shape[1] < 200 else [[.9, .1]])
+        frames = [np.zeros((100, 200, 3), np.uint8)] * 16
+        self.assertAlmostEqual(classifier._score_clip(frames, [(.4, .4, .5, .6)]), .8, places=5)
+        self.assertEqual(len(shapes), 2)
+        self.assertAlmostEqual(classifier._score_clip(frames, []), .1, places=5)
+        self.assertEqual(len(shapes), 3)  # nobody seen: only the full picture
+
+    def test_violence_clip_carries_the_recent_person_boxes(self):
+        for zoom, expected in ((True, 1), (False, 0)):
+            classifier = ViolenceClassifier('unused.pt', sample_interval=.3, zoom_on_people=zoom)
+            classifier._worker_started, classifier._state = True, 'ready'
+            classifier.set_people('cam_a', [(.1, .1, .2, .2)], now=4.0)
+            with patch('python_engine.violence_classifier.os.path.isfile', return_value=True):
+                for index in range(17):
+                    classifier.update('cam_a', np.zeros((20, 20, 3), np.uint8), now=index * .31)
+            self.assertEqual(len(classifier._queue.get_nowait()[2]), expected)
 
     def test_camera_outage_restarts_clip_collection_and_confirmation(self):
         classifier = ViolenceClassifier('unused.pt', sample_interval=.25)

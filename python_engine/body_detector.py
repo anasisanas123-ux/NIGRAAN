@@ -12,6 +12,15 @@ from ultralytics import YOLO
 import config
 
 
+def person_model_path():
+    """The people model from config, or the standard YOLOv8s if that file is missing."""
+    path = getattr(config, "PERSON_MODEL", "yolov8s.pt")
+    if os.path.isfile(path):
+        return path
+    print(f"[PERSON MODEL] {path} not found, using the standard yolov8s.pt")
+    return "yolov8s.pt"
+
+
 class BodyDetector:
 
     def __init__(self):
@@ -37,7 +46,7 @@ class BodyDetector:
         with self.model_lock:
             if camera_key not in self.models:
                 print(f"[BOT-SORT] Creating tracker " f"for {camera_key}")
-                model = YOLO("yolov8s.pt")
+                model = YOLO(person_model_path())
                 model.to(self.device)
                 self.models[camera_key] = model
         return self.models[camera_key]
@@ -104,8 +113,10 @@ class BodyDetector:
                 tracker="botsort_nigraan.yaml",
                 classes=[0],
                 conf=0.10,
-                iou=0.45,
-                imgsz=1280,
+                # People standing close overlap a lot: a low value here deletes
+                # the box of the person partly behind.
+                iou=float(getattr(config, "PERSON_NMS_IOU", 0.60)),
+                imgsz=int(getattr(config, "PERSON_IMAGE_SIZE", 960)),
                 verbose=False,
                 device=self.device,
                 half=self.device == "cuda",

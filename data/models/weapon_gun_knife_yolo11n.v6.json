@@ -1,0 +1,46 @@
+{
+  "source": "Weapons v6 (YOLO11s): v5 retrained with 3,141 webcam pictures of unarmed people, then averaged 50/50 with v5. The file name is kept so nothing else has to change; the network is YOLO11s, not YOLO11n.",
+  "datasets": [
+    "Roboflow cctv-gun-vbxyt v1 (CC BY 4.0)",
+    "PranomVignesh/HandGuns (MIT)",
+    "fcakyon/gun-object-detection (CC BY 4.0)",
+    "Simuletic/cctv-knife-detection-dataset (CC BY-NC-SA 4.0, non-commercial)",
+    "SHWD people as no-weapon examples",
+    "AIRTLab unarmed training clips as no-weapon examples",
+    "HaGRID sample as no-weapon examples (webcam people with hand gestures)"
+  ],
+  "classes": {
+    "0": "gun",
+    "1": "knife"
+  },
+  "thresholds": {
+    "gun": 0.5,
+    "knife": 0.5
+  },
+  "new_video_test": {
+    "alert_rule": "2 hits in the same place within 4 checks",
+    "armed_clips": 26,
+    "weapon_alerts": {
+      "new": 6,
+      "previous": 7
+    },
+    "unarmed_staged_clips_flagged_of_48": {
+      "new": 1,
+      "previous": 0
+    },
+    "everyday_movement_clips_flagged_of_89": {
+      "new": 0,
+      "previous": 1
+    },
+    "cctv_clips_without_weapon_flagged_of_22": {
+      "new": 0,
+      "previous": 1
+    }
+  },
+  "onnx_sha256": "b76cacc41774edebd61924b777d6f1f307da0c195b1e05f1ac33cb1a0bb96956",
+  "previous_model": "weapon_gun_knife_yolo11n.v5.onnx (gun 0.50, knife 0.60)",
+  "webcam_pictures_flagged_of_1500": {
+    "new": 1,
+    "previous": 11
+  }
+}

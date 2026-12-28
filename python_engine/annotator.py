@@ -221,7 +221,7 @@ class Annotator:
                     f"({int(confidence * 100)}%)"
                 )
             else:
-                label = str(name)
+                label = "Checking..." if name == "Unknown" else str(name)  # no ID yet
                 if len(cameras) > 1:
                     label += " [x-cam]"
             (tw, th), _ = cv2.getTextSize(label, self.font, self.font_scale, self.thickness)

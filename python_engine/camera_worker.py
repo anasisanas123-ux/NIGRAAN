@@ -11,9 +11,11 @@ from python_engine.camera_stream import CameraStream
 from python_engine.identity_cache import (
     contested_track_keys,
     face_contradicts_identity,
+    heavily_overlapped,
     invalidate_inactive,
     is_rejected_weak_detection,
     needs_face_check,
+    returned_elsewhere,
     update_novel_face,
     update_pending_hold,
 )
@@ -28,6 +30,8 @@ from python_engine.runtime_settings import (
     ANON_FACE_HOLD_SECONDS,
     ANON_FACE_HOLD_STALE_SECONDS,
     FAR_PERSON_MIN_HEIGHT_RATIO,
+    MERGE_MIN_BODY_SCORE,
+    MERGE_MIN_BODY_MARGIN,
     SAME_CAM_CONTINUITY_TTL,
     SAME_CAM_CONTINUITY_MIN_BODY_SCORE,
     SAME_CAM_CONTINUITY_MIN_BODY_MARGIN,
@@ -205,7 +209,13 @@ def camera_worker(cam_id, source, result_queue, context):
     frame_count = 0
     last_result = []
     inference_rate = RollingRate()
-    last_face_inference = -float("inf")
+    last_face_inference = -float("inf")  # when the last face check finished
+    last_face_ms = 0.0
+    # tracker_key -> time of the last body embedding, and the last time the
+    # box was heavily overlapped (its crop then shows two people).
+    body_sampled_at = {}
+    overlapped_at = {}
+    overlap_wait_since = {}
     fps = 0.0
 
     # --------------------------------------------------------
@@ -269,6 +279,8 @@ def camera_worker(cam_id, source, result_queue, context):
     # }
     recent_same_camera_identities = {}
     UNKNOWN_RECHECK = 0.8
+    CROSS_CAMERA_CHECK_INTERVAL = 2.0
+    last_cross_check = 0.0
 
     # tracker_key -> time until an enrolled-face match under confirmation
     # keeps the track out of unknown identity creation, gallery and logs.
@@ -651,6 +663,60 @@ def camera_worker(cam_id, source, result_queue, context):
             return None
         return [new_fx1, new_fy1, new_fx2, new_fy2]
 
+    # A crop this covered by another person shows both of them.
+    BODY_CROP_MAX_OVERLAP = 0.50
+    # Someone overlapped all the time (sitting close together) is still
+    # sampled after this long, otherwise they would never get an ID.
+    OVERLAP_MAX_WAIT = 4.0
+    # A confirmed unknown's body is sampled again this often, so the gallery
+    # also holds their side and back views.
+    BODY_VIEW_INTERVAL = 2.0
+
+    def compute_body_embeddings(detections, now):
+        """Body embeddings for the tracks that need one now, in one GPU batch.
+
+        One at a time they took 163-413 ms for 15-24 people; batched, 28-59 ms.
+        """
+        wanted = {}
+        for det in detections:
+            tid = det.get("tracker_id")
+            crop = det.get("body_crop")
+            if tid is None or crop is None or det.get("_cached") or det.get("is_known"):
+                continue
+            key = f"{cam_id}_{tid}"
+            has_face = det.get("face_embedding") is not None
+            if not has_face and (
+                det.get("identity_pending")
+                or locked_ids.get(key, {}).get("is_known")
+                or float(det.get("body_confidence", 0.0) or 0.0) < NEW_UNK_MIN_BODY_CONF
+            ):
+                continue
+            entry = confirmed_unknown_ids.get(key)
+            named = entry is not None and entry.get("global_id") is not None
+            since = now - body_sampled_at.get(key, -1e9)
+            if since < (BODY_VIEW_INTERVAL if named else config.REID_SAMPLE_INTERVAL) and not (
+                has_face and not named
+            ):
+                continue
+            if now - overlapped_at.get(key, -1e9) < 0.6:
+                first = overlap_wait_since.setdefault(key, now)
+                if named or now - first < OVERLAP_MAX_WAIT:
+                    if not has_face or named:
+                        continue
+            else:
+                overlap_wait_since.pop(key, None)
+            wanted[key] = crop
+        if not wanted:
+            return {}
+        try:
+            vectors = body_reid.get_embeddings(list(wanted.values()))
+        except Exception as e:
+            print(f"[BODY REID ERROR] {cam_id}: {e}")
+            return {}
+        for key in wanted:
+            body_sampled_at[key] = now
+        return {key: emb for key, emb in zip(wanted, vectors) if emb is not None}
+
     # ========================================================
     # MAIN CAMERA LOOP
     # ========================================================
@@ -662,6 +728,8 @@ def camera_worker(cam_id, source, result_queue, context):
             dropped_frames += max(0, packet.sequence - last_sequence - 1)
         last_sequence = packet.sequence
         frame = packet.frame
+        if frame is None:  # one unreadable picture must not end this camera's loop
+            continue
 
         # Exam mode: no recognition on this camera while an exam runs.
         # The exam monitor and the restricted-area monitor still receive
@@ -680,11 +748,23 @@ def camera_worker(cam_id, source, result_queue, context):
             print(f"{cam_id}: exam ended, recognition resumed.")
 
         inference_started = time.perf_counter()
-        face_due = time.monotonic() - last_face_inference >= config.FACE_INFERENCE_INTERVAL
+        # Face checks are the slowest step. Leave time between them so person
+        # tracking keeps running; people swap IDs when it drops to 1-2 per second.
+        face_due = time.monotonic() - last_face_inference >= max(
+            config.FACE_INFERENCE_INTERVAL,
+            float(getattr(config, "FACE_MAX_LOAD", 1.0)) * last_face_ms / 1000.0,
+        )
         face_ms = 0.0
         frame_count += 1
         now = time.time()
         invalidate_inactive(recognizer, confirmed_ids, locked_ids)
+        # An unknown person deleted from the dashboard must lose their ID here too.
+        for key, entry in list(confirmed_unknown_ids.items()):
+            if entry.get("global_id") is not None and not reid.exists(entry["global_id"]):
+                for cache in (confirmed_unknown_ids, locked_ids, near_face_holds, novel_face_counts):
+                    cache.pop(key, None)
+                for cache in (recent_same_camera_identities, camera_identity_locks):
+                    cache.pop(entry["global_id"], None)
 
         # =====================================================
         # CAMERA SESSION RESET AFTER PHYSICAL RECONNECT
@@ -773,6 +853,23 @@ def camera_worker(cam_id, source, result_queue, context):
                             "tracker_id": tracker_key.rsplit("_", 1)[-1],
                         }
                     )
+
+        # A track that comes back somewhere else may be another person: its name
+        # or unknown ID must be earned again.
+        for bd in body_dets:
+            if bd.get("tracker_id") is None or not bd.get("confidence", 0):
+                continue
+            key = f"{cam_id}_{bd['tracker_id']}"
+            if not returned_elsewhere(last_known_boxes.get(key), bd["bbox"], now,
+                                      frame_width=frame.shape[1]):
+                continue
+            last_known_boxes.pop(key, None)
+            released = confirmed_ids.pop(key, None) or confirmed_unknown_ids.pop(key, None)
+            confirmed_unknown_ids.pop(key, None)
+            locked_ids.pop(key, None)
+            reid.release_track(key)
+            if released:
+                print(f"[ID RELEASED] {key} came back after a gap")
 
         # ====================================================
         # RELEASE NAMES ON OVERLAPPING TRACKS
@@ -956,16 +1053,12 @@ def camera_worker(cam_id, source, result_queue, context):
         # ====================================================
         arc_results = []
         if need_arcface_regions and face_due:
-            last_face_inference = time.monotonic()
             stage_started = time.perf_counter()
             arc_results = recognizer.detect_and_recognize(
                 frame_bgr, cam_id=cam_id, regions=[item[2]["bbox"] for item in need_arcface_regions]
             )
-        face_ms = (
-            (time.perf_counter() - stage_started) * 1000
-            if need_arcface_regions and face_due
-            else 0.0
-        )
+            face_ms = last_face_ms = (time.perf_counter() - stage_started) * 1000
+            last_face_inference = time.monotonic()
 
         # ====================================================
         # FACE/BODY MATCHING
@@ -1110,6 +1203,14 @@ def camera_worker(cam_id, source, result_queue, context):
         # PROCESS IDENTITIES
         # ====================================================
         results = []
+        frame_boxes = {
+            f"{cam_id}_{item['tracker_id']}": item["bbox"]
+            for item in body_dets if item.get("tracker_id") is not None
+            and float(item.get("confidence", 0.0) or 0.0) >= 0.25
+        }
+        for key in heavily_overlapped(frame_boxes, BODY_CROP_MAX_OVERLAP):
+            overlapped_at[key] = now
+        body_embeddings = compute_body_embeddings(detections, now)
         for det in detections:
             tid = det.get("tracker_id")
             if tid is None:
@@ -1305,6 +1406,18 @@ def camera_worker(cam_id, source, result_queue, context):
                     # Follow a merge made on any camera since this was cached.
                     cached_unk["global_id"] = reid.resolve(cached_unk["global_id"])
                     global_id = cached_unk["global_id"]
+                    if now - overlapped_at.get(tracker_key, -1e9) > 1.0:
+                        same = reid.learn_view(global_id, body_embeddings.get(tracker_key), cam_id)
+                        if body_embeddings.get(tracker_key) is not None:
+                            misses = 0 if same else cached_unk.get("body_misses", 0) + 1
+                            cached_unk["body_misses"] = misses
+                            if misses >= 2 and face_embedding is None:
+                                # The tracker moved this box onto someone else.
+                                print(f"[UNK RELEASED] {tracker_key} released {global_id}: "
+                                      f"body looks like another person")
+                                confirmed_unknown_ids.pop(tracker_key, None)
+                                locked_ids.pop(tracker_key, None)
+                                reid.release_track(tracker_key)
                     reid_score = cached_unk.get("score", 0.0)
                     reid_cameras = cached_unk.get("cameras", [cam_id])
 
@@ -1322,12 +1435,9 @@ def camera_worker(cam_id, source, result_queue, context):
                             f"blocked weak body-only detection "
                             f"conf={body_confidence:.3f}"
                         )
-                    if body_crop is not None and allow_body_reid:
-                        try:
-                            body_emb = body_reid.get_embedding(body_crop)
-                        except Exception as e:
-                            print(f"[BODY REID ERROR] " f"{tracker_key}: " f"{e}")
-                            body_emb = None
+                    if allow_body_reid:
+                        # Computed for everyone in one batch, before this loop.
+                        body_emb = body_embeddings.get(tracker_key)
 
                     # =========================================
                     # CAMERA-LOCAL TRACK -> GLOBAL ID INHERIT
@@ -1566,8 +1676,8 @@ def camera_worker(cam_id, source, result_queue, context):
                                     )
                                     if (
                                         body_id is not None
-                                        and body_score >= reid.same_camera_threshold
-                                        and body_margin >= reid.min_margin
+                                        and body_score >= MERGE_MIN_BODY_SCORE
+                                        and body_margin >= MERGE_MIN_BODY_MARGIN
                                     ):
                                         merged = reid.merge_identities(
                                             face_global_id,
@@ -1834,6 +1944,10 @@ def camera_worker(cam_id, source, result_queue, context):
                                 track_key=tracker_key,
                                 frame=snap,
                                 bbox=current_body_bbox,
+                                close_up=current_body_bbox is not None and (
+                                    current_body_bbox[3] - current_body_bbox[1]
+                                    >= config.REID_CLOSE_UP_HEIGHT * frame.shape[0]
+                                ),
                             )
                             if global_id is not None:
                                 cams = reid.get_cameras_for(global_id)
@@ -1990,6 +2104,11 @@ def camera_worker(cam_id, source, result_queue, context):
         # seconds have left; log when and how long they stayed.
         # ====================================================
         # Per-track face memory: keep it bounded on long runs.
+        for memory in (body_sampled_at, overlapped_at, overlap_wait_since):
+            if len(memory) > 300:
+                for key, seen in list(memory.items()):
+                    if now - seen > 60:
+                        memory.pop(key, None)
         if len(face_seen_at) > 300:
             for key, seen in list(face_seen_at.items()):
                 if now - seen > 60:
@@ -2480,6 +2599,23 @@ def camera_worker(cam_id, source, result_queue, context):
                             gait_signature.save(global_id, signature)
                         except Exception as e:
                             print(f"[GAIT SAVE ERROR] " f"{tracker_key}: {e}")
+
+        reid.touch_tracks(cam_id, {
+            f"{cam_id}_{item.get('tracker_id')}": (item["global_id"], item.get("body_bbox") or item.get("bbox"))
+            for item in results
+            if not item.get("is_known") and item.get("global_id")
+            and f"{cam_id}_{item.get('tracker_id')}" in confirmed_unknown_ids
+        }, now)
+
+        # One person who was given a number on each camera becomes one number.
+        if now - last_cross_check >= CROSS_CAMERA_CHECK_INTERVAL:
+            last_cross_check = now
+            pair = reid.cross_camera_duplicate(anonymous_face_reid.same_person)
+            merged = pair and reid.merge_identities(
+                pair[0], pair[1], reason=f"same look on two cameras score={pair[2]:.3f} margin={pair[3]:.3f}")
+            if merged:
+                anonymous_face_reid.merge(*merged)
+                threading.Thread(target=post_unknown_merge, args=merged, daemon=True).start()
 
         # ====================================================
         # REFRESH CAMERA IDENTITY LOCKS

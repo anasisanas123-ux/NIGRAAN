@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import config
 from python_engine.face_quality import assess_quality, quality, FaceEvidence
+from python_engine.identity_cache import returned_elsewhere
 from python_engine.zone_store import ZoneStore
 from python_engine.arcface_recognizer import ArcFaceRecognizer
 
@@ -21,8 +22,14 @@ class QualityTests(unittest.TestCase):
         self.assertTrue(quality(self.face,self.image,config))
         self.assertFalse(quality(self.face,np.full_like(self.image,120),config))
         self.assertFalse(quality(self.face,np.zeros_like(self.image),config))
-        self.face.bbox = np.array([0,0,40,40])
+        self.face.bbox = np.array([0,0,30,30])
         self.assertFalse(quality(self.face,self.image,config))
+        # A 45-pixel face can only confirm somebody with a stronger score.
+        self.face.bbox = np.array([10,10,55,55])
+        small = assess_quality(self.face,self.image,config)
+        self.assertTrue(small['small'])
+        self.assertEqual(small['match_threshold'], config.FACE_SMALL_MATCH_THRESHOLD)
+        self.assertFalse(quality(self.face,self.image,config,enrollment=True))
         # A near-profile turn beyond FACE_MAX_MATCH_POSE is never matched.
         self.face.bbox = np.array([10,10,110,110]); self.face.pose[1] = 85
         self.assertFalse(quality(self.face,self.image,config))
@@ -33,6 +40,37 @@ class QualityTests(unittest.TestCase):
         self.assertTrue(side['side'])
         self.assertEqual(side['match_threshold'], config.FACE_SIDE_MATCH_THRESHOLD)
         self.assertFalse(quality(self.face,self.image,config,enrollment=True))
+
+    def test_two_very_strong_matches_are_enough_but_mixed_ones_need_three(self):
+        evidence = FaceEvidence(); box = [0,0,100,100]
+        self.assertEqual(evidence.confirm('a',[(box,'S1',True)],0,now=0),[False])
+        self.assertEqual(evidence.confirm('a',[(box,'S1',True)],0,now=.2),[True])
+        self.assertEqual(evidence.confirm('b',[(box,'S1',True)],0,now=0),[False])
+        self.assertEqual(evidence.confirm('b',[(box,'S1',False)],0,now=.2),[False])
+        self.assertEqual(evidence.confirm('b',[(box,'S2',True)],0,now=.4),[False])  # someone else: start again
+
+    def test_name_is_dropped_when_a_track_returns_somewhere_else(self):
+        last = {'bbox':[300,100,600,600],'time':10.0}
+        self.assertTrue(returned_elsewhere(last,[380,150,450,330],12.5))    # next person, far away
+        self.assertFalse(returned_elsewhere(last,[310,110,605,600],12.5))   # hidden for a moment, same seat
+        self.assertFalse(returned_elsewhere(last,[380,150,450,330],10.5))   # no gap
+        self.assertFalse(returned_elsewhere(None,[0,0,10,10],12.5))
+        # Left at the right edge, the next person enters at the same spot.
+        edge = {'bbox':[640,120,799,595],'time':10.0}
+        self.assertTrue(returned_elsewhere(edge,[645,120,799,595],12.5,frame_width=800))
+        self.assertFalse(returned_elsewhere(edge,[645,120,799,595],10.5,frame_width=800))
+        self.assertFalse(returned_elsewhere(last,[310,110,605,600],12.5,frame_width=800))
+        close_up = {'bbox':[0,20,799,599],'time':10.0}  # fills the picture: same person
+        self.assertFalse(returned_elsewhere(close_up,[2,20,799,599],12.5,frame_width=800))
+
+    def test_face_without_an_embedding_does_not_lose_the_other_faces(self):
+        image = np.random.default_rng(0).integers(50,200,(300,300,3),dtype=np.uint8)
+        def face(box, emb): return SimpleNamespace(bbox=np.array(box,float),det_score=.99,pose=np.zeros(3),embedding=emb)
+        r = object.__new__(ArcFaceRecognizer)
+        r.inference_lock = r.gallery_lock = __import__('threading').RLock(); r.evidence = FaceEvidence(); r.gallery_version = 0
+        r.known_embeddings = {}; r.known_names = {}; r.known_roles = {}; r.valid_until = {}; r.emb_matrix = None; r.emb_ids = []
+        r._detect_faces = lambda *a: [face([10,10,50,50],None), face([100,100,200,200],np.ones(512))]
+        self.assertEqual(len(r.detect_and_recognize(image)), 1)
 
     def test_temporal_evidence_isolated_reset_and_one_to_one(self):
         evidence = FaceEvidence(); box = [0,0,100,100]

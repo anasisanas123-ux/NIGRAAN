@@ -21,17 +21,20 @@ class WeaponDetector:
 
     def __init__(self, model_path, enabled=True, thresholds=None, interval=.5,
                  confirm_frames=2, cooldown=20., result_ttl=2., use_gpu=True,
-                 confirm_window=4, strong_score=.85):
+                 confirm_window=4, strong_score=None):
         self.model_path = os.path.abspath(model_path)
         self.enabled = bool(enabled)
         self.thresholds = dict(thresholds or {'gun': .55, 'knife': .60})
         self.interval = max(.2, float(interval))
         self.confirm_frames = max(2, int(confirm_frames))
         # An alert needs confirm_frames hits among the last confirm_window checks,
-        # so one blurred or turned-away frame no longer cancels a real weapon.
-        # A single very confident hit (strong_score) alerts at once.
+        # in about the same place each time. False detections (a hand, a phone, a
+        # headset) flicker from spot to spot; a held weapon does not. One blurred
+        # or turned-away frame does not cancel a real weapon.
         self.confirm_window = max(self.confirm_frames, int(confirm_window))
-        self.strong_score = float(strong_score)
+        # Optional: a single hit this confident alerts at once. Off by default,
+        # because one frame is not enough evidence for a weapon alert.
+        self.strong_score = float('inf') if strong_score is None else float(strong_score)
         self.cooldown = max(1., float(cooldown))
         self.result_ttl = float(result_ttl)
         self.use_gpu = bool(use_gpu)
@@ -40,7 +43,7 @@ class WeaponDetector:
         self._last_sample = {}
         self._cameras = {}
         self._people = {}
-        self._streaks = {}  # (camera, label) -> recent hit/miss history
+        self._streaks = {}  # (camera, label) -> boxes found in each recent check
         self._last_alert = {}
         self._alerts = deque(maxlen=200)
         self._started = False
@@ -221,6 +224,14 @@ class WeaponDetector:
                                 'box': [x / width, y / height, (x + w) / width, (y + h) / height]})
         return sorted(results, key=lambda item: item['confidence'], reverse=True)[:10]
 
+    @staticmethod
+    def _same_place(first, second):
+        """True when two normalised boxes could be one held object about a second apart."""
+        reach_x = max(.10, first[2] - first[0], second[2] - second[0])
+        reach_y = max(.15, first[3] - first[1], second[3] - second[1])
+        return (abs(first[0] + first[2] - second[0] - second[2]) / 2 <= reach_x
+                and abs(first[1] + first[3] - second[1] - second[3]) / 2 <= reach_y)
+
     def _record_result(self, camera_id, detections, captured_at, now=None):
         now = time.monotonic() if now is None else float(now)
         with self._condition:
@@ -229,18 +240,21 @@ class WeaponDetector:
             gap = captured_at - previous.get('captured_at', captured_at) > self.result_ttl
             if stale:
                 detections = []
+            confirmed = []  # only these are drawn on the video
             for label in self.LABELS:
                 key = (camera_id, label)
                 found = [item for item in detections if item['weapon_type'] == label]
                 if gap:
                     self._streaks.pop(key, None)
                 history = self._streaks.setdefault(key, deque(maxlen=self.confirm_window))
-                history.append(bool(found))
+                history.append([item['box'] for item in found])
+                found = [item for item in found if item['confidence'] >= self.strong_score
+                         or sum(any(self._same_place(item['box'], box) for box in boxes)
+                                for boxes in history) >= self.confirm_frames]
                 if not found:
                     continue
+                confirmed.extend(found)
                 score = max(item['confidence'] for item in found)
-                if sum(history) < self.confirm_frames and score < self.strong_score:
-                    continue
                 if now - self._last_alert.get(key, -float('inf')) < self.cooldown:
                     continue
                 self._last_alert[key] = now
@@ -251,7 +265,8 @@ class WeaponDetector:
                     'description': f'Possible {label} visible (score {score:.2f}). Review the camera footage.',
                 })
             self._cameras[camera_id] = {
-                'captured_at': captured_at, 'detections': detections,
+                'captured_at': captured_at, 'detections': confirmed,
+                'unconfirmed': len(detections) - len(confirmed),
                 'last_inference_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             }
             self._state, self._error = 'ready', None
@@ -302,4 +317,4 @@ def create_default_weapon_detector(config):
         thresholds=config.WEAPON_MODEL_THRESHOLDS, interval=config.WEAPON_MODEL_INTERVAL,
         confirm_frames=config.WEAPON_MODEL_CONFIRM_FRAMES, cooldown=config.WEAPON_MODEL_COOLDOWN,
         confirm_window=getattr(config, 'WEAPON_MODEL_CONFIRM_WINDOW', 4),
-        strong_score=getattr(config, 'WEAPON_MODEL_STRONG_SCORE', .85))
+        strong_score=getattr(config, 'WEAPON_MODEL_STRONG_SCORE', None))

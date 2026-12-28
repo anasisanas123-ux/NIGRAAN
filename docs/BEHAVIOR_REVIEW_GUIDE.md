@@ -93,3 +93,27 @@ ordinary non-event examples), split training and evaluation by person and
 recording session, and measure false alerts on held-out clips before enabling
 them. Do not use these cues alone to identify a person, accuse someone, or
 trigger discipline or law-enforcement action.
+
+## Alert rule (2026-12-28)
+
+The active model is version 4 (`data/custom_models/violence/registry.json`, threshold
+0.65): version 3 retrained with ordinary CCTV, then averaged with version 3. On videos
+not used in training it was better than version 3 on ordinary CCTV.
+
+Since 2026-12-28 every clip is scored twice: the full picture, and a crop around the
+people in view (`VIOLENCE_MODEL_ZOOM_ON_PEOPLE`); the higher score counts. An alert
+needs 2 of the last 3 checks above the threshold (before: 3 of 4, full picture only).
+
+| Test videos | Before | Now |
+|---|---|---|
+| Real fights with an alert (35) | 28 | 31 |
+| Acted fights with an alert (24) | 17 | 18 |
+| New acted fights, never used before (163) | 110 | 117 |
+| Normal CCTV, false alerts (45) | 0 | 0 |
+| Calm staged clips, false alerts (24 + 66 new) | 0 + 1 | 0 + 2 |
+| Everyday movements, false alerts (89) | 0 | 1 |
+
+Slaps and pushes are missed most often. A newer version 5 was trained and rejected: it
+scored higher on short training-style clips but missed more fights in these videos.
+One very confident check is not enough for an alert. When the engine sees exactly one
+person on the camera, no violence alert is raised (`VIOLENCE_MODEL_MIN_PEOPLE`).

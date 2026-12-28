@@ -95,7 +95,7 @@ class CustomDetectors:
         return sorted(models, key=lambda m: m["created_at"])
 
     def deploy(self, name, weights_file, classes, metrics=None, job_id=None, dataset=None, imgsz=640,
-               model_id=None):
+               model_id=None, threshold=None):
         """Add weights as a new detector, or as a new version of model_id. Returns the model."""
         source = os.path.realpath(weights_file)
         if not source.startswith(os.path.realpath(self.incoming) + os.sep) or not os.path.isfile(source):
@@ -103,6 +103,10 @@ class CustomDetectors:
         classes = [str(c) for c in classes or []]
         if not classes:
             raise ValueError("The detector has no classes.")
+        try:  # the alert score found best during training; 0.5 when the trainer gave none
+            threshold = min(0.95, max(0.05, float(threshold))) if threshold is not None else None
+        except (TypeError, ValueError):
+            threshold = None
         with self._lock:
             if model_id:
                 model = self._models.get(model_id)
@@ -115,15 +119,18 @@ class CustomDetectors:
                 slug = re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")[:40] or "detector"
                 model_id = f"{slug}-{secrets.token_hex(2)}"
                 model = {"id": model_id, "name": str(name).strip()[:80] or "Custom detector", "classes": classes,
-                         "alert_classes": default_alert_classes(classes), "threshold": 0.5, "enabled": True,
+                         "alert_classes": default_alert_classes(classes), "threshold": threshold or 0.5, "enabled": True,
                          "versions": [], "active_version": None, "created_at": _now_iso()}
             version = max([v["version"] for v in model["versions"]] or [0]) + 1
             target = os.path.join(self.folder, model_id, f"v{version}.pt")
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.move(source, target)
             model["versions"].append({"version": version, "job_id": job_id, "dataset": dataset,
-                                      "metrics": metrics or {}, "imgsz": int(imgsz), "created_at": _now_iso()})
+                                      "metrics": metrics or {}, "imgsz": int(imgsz), "created_at": _now_iso(),
+                                      "threshold": threshold if threshold is not None else model["threshold"]})
             model["active_version"] = version
+            if threshold is not None:
+                model["threshold"] = threshold
             self._models[model_id] = model
             self._save_registry()
             self._loaded.pop(model_id, None)
@@ -164,6 +171,9 @@ class CustomDetectors:
                 if version not in [v["version"] for v in model["versions"]]:
                     raise ValueError("Unknown version.")
                 updated["active_version"] = version
+                remembered = next(v for v in model["versions"] if v["version"] == version).get("threshold")
+                if "threshold" not in changes and remembered:
+                    updated["threshold"] = remembered
                 self._loaded.pop(model_id, None)  # load the chosen version next check
             self._models[model_id] = updated
             try:

@@ -48,32 +48,32 @@ class ReIDManager:
         # =====================================================
         # NEW PERSON SETTINGS
         # =====================================================
-        self.new_id_frames = max(getattr(config, "REID_NEW_ID_FRAMES", 8), 8)
+        self.new_id_frames = max(getattr(config, "REID_NEW_ID_FRAMES", 5), 3)
         # A body-only new ID also needs the track to have been in view this
         # long, so an enrolled person can show their face first (at the capped
         # AI rate, 8 frames is only about one second).
         self.new_id_min_seconds = float(getattr(config, "REID_NEW_ID_MIN_SECONDS", 6.0))
+        self.close_up_min_seconds = float(getattr(config, "REID_CLOSE_UP_MIN_SECONDS", 2.5))
         self.new_person_threshold = getattr(config, "REID_NEW_PERSON_THRESHOLD", 0.50)
 
-        # =====================================================
-        # SINGLE-GALLERY CASE
-        # =====================================================
-        #
-        # Earlier:
-        #
-        # <= 0.80 = new
-        #
-        # was too aggressive.
-        #
-        # The same person produced ~0.62-0.78 when DeepSORT
-        # fragmented.
-        #
-        # Spatial handoff now handles those cases, but we still
-        # make the normal "new person" rule safer.
-        # =====================================================
-        self.single_match_threshold = getattr(config, "REID_SINGLE_MATCH_THRESHOLD", 0.88)
-        configured_single_new = getattr(config, "REID_SINGLE_NEW_THRESHOLD", 0.74)
-        self.single_new_threshold = min(configured_single_new, 0.74)
+        # Between "clearly the same" and "clearly new": after this many samples
+        # decide, instead of leaving the person without an ID.
+        self.unsure_samples = int(getattr(config, "REID_UNSURE_SAMPLES", 10))
+        self.unsure_match_threshold = float(getattr(config, "REID_UNSURE_MATCH_THRESHOLD", 0.72))
+        self.unsure_match_margin = float(getattr(config, "REID_UNSURE_MATCH_MARGIN", 0.06))
+        # A person seen this recently is standing where their track says.
+        self.visible_window = 1.0
+        # One person numbered separately on two cameras (see cross_camera_duplicate).
+        self.cross_merge_score = float(getattr(config, "REID_CROSS_MERGE_SCORE", 0.80))
+        self.cross_merge_margin = float(getattr(config, "REID_CROSS_MERGE_MARGIN", 0.06))
+        self.cross_merge_alone_score = float(getattr(config, "REID_CROSS_MERGE_ALONE_SCORE", 0.88))
+        self.cross_merge_samples = int(getattr(config, "REID_CROSS_MERGE_SAMPLES", 5))
+        self.cross_merge_window = 600.0
+        # Second rule: compare after removing what everyone on a camera shares.
+        self.cross_merge_relative_score = float(getattr(config, "REID_CROSS_MERGE_RELATIVE_SCORE", 0.75))
+        self.cross_merge_relative_margin = float(getattr(config, "REID_CROSS_MERGE_RELATIVE_MARGIN", 0.25))
+        self.cross_merge_relative_people = int(getattr(config, "REID_CROSS_MERGE_RELATIVE_PEOPLE", 3))
+        self.body_max_age = float(getattr(config, "REID_BODY_MAX_AGE_HOURS", 4.0)) * 3600.0
 
         # =====================================================
         # SPATIAL TRACK HANDOFF SETTINGS
@@ -98,7 +98,7 @@ class ReIDManager:
         #
         # This allows UNK-001 to transfer to cam_a_7.
         # =====================================================
-        self.handoff_max_gap = getattr(config, "REID_HANDOFF_MAX_GAP", 2.5)
+        self.handoff_max_gap = getattr(config, "REID_HANDOFF_MAX_GAP", 6.0)
 
         # Bounding boxes overlap enough.
         self.handoff_iou_threshold = getattr(config, "REID_HANDOFF_IOU_THRESHOLD", 0.25)
@@ -159,7 +159,6 @@ class ReIDManager:
         print(f"Loaded identities       : " f"{len(self.unknown_gallery)}")
         print(f"Same-camera strong match: " f"{self.same_camera_threshold:.2f}")
         print(f"Cross-camera strong     : " f"{self.cross_camera_threshold:.2f}")
-        print(f"Single-ID new threshold : " f"{self.single_new_threshold:.2f}")
         print(f"Handoff guard           : " f"{self.handoff_guard_threshold:.2f}")
         print(f"Handoff avg match       : " f"{self.handoff_average_threshold:.2f}")
         print(f"Handoff max gap         : " f"{self.handoff_max_gap:.1f}s")
@@ -379,7 +378,15 @@ class ReIDManager:
                     highest_id = max(highest_id, int(match.group(1)))
             except Exception as error:
                 print(f"[REID LOAD ERROR] " f"{global_id}: " f"{error}")
-        self.next_global_id = highest_id + 1
+        self.next_global_id = max(highest_id, self._highest_id_file()) + 1
+
+    def _highest_id_file(self):
+        """The highest number ever used, so removed IDs are not given out again."""
+        try:
+            with open(os.path.join(self.gallery_dir, "last_id.txt"), encoding="utf-8") as file:
+                return int(file.read().strip() or 0)
+        except (OSError, ValueError):
+            return 0
 
     # =========================================================
     # CLEAN EXPIRED TRACK STATES
@@ -479,11 +486,21 @@ class ReIDManager:
     # CREATE NEW ID
     # =========================================================
 
-    def _in_view_long_enough(self, state, now):
-        return now - float(state.get("first_seen", now)) >= self.new_id_min_seconds
+    def _in_view_long_enough(self, state, now, unsure=False):
+        needed = self.new_id_min_seconds
+        # Close to the camera: the face may still become readable. Unsure: they
+        # half resemble a numbered person; deciding fast gave one person two IDs.
+        if unsure or state.get("close_up"):
+            needed = max(needed, self.close_up_min_seconds)
+        return now - float(state.get("first_seen", now)) >= needed
 
     def _create_identity(self, embedding, camera_id, frame=None, initial_embeddings=None):
         global_id = f"UNK-" f"{self.next_global_id:03d}"
+        try:
+            with open(os.path.join(self.gallery_dir, "last_id.txt"), "w", encoding="utf-8") as file:
+                file.write(str(self.next_global_id))
+        except OSError:
+            pass
         self.next_global_id += 1
         now = time.time()
         snapshot_path = None
@@ -552,7 +569,8 @@ class ReIDManager:
             if other_state.get("camera_id") != camera_id:
                 continue
             age = now - other_state.get("last_seen", 0)
-            if age < 0 or age > self.handoff_max_gap:
+            # A track seen a moment ago is another person who is still there.
+            if age <= self.visible_window or age > self.handoff_max_gap:
                 continue
             previous_bbox = other_state.get("last_bbox")
             if previous_bbox is None:
@@ -628,7 +646,7 @@ class ReIDManager:
             if other_state.get("camera_id") != camera_id:
                 continue
             age = now - other_state.get("last_seen", 0)
-            if age < 0 or age > recovery_max_gap:
+            if age <= self.visible_window or age > recovery_max_gap:
                 continue
             previous_bbox = other_state.get("last_bbox")
             if previous_bbox is None:
@@ -934,6 +952,10 @@ class ReIDManager:
             global_id = aliases[global_id]
         return global_id
 
+    def exists(self, global_id):
+        with self.lock:
+            return self.resolve(global_id) in self.unknown_gallery
+
     def body_evidence(self, embedding, camera_id, exclude=None):
         """Best body match on this camera, ignoring `exclude`.
 
@@ -974,6 +996,82 @@ class ReIDManager:
             for key, state in self.track_states.items()
         )
 
+    def _visible_cameras(self, global_id, now, window=2.0):
+        return {state.get("camera_id") for state in self.track_states.values()
+                if state.get("global_id") == global_id and now - state.get("last_seen", 0) <= window}
+
+    def cross_camera_duplicate(self, same_face=None, now=None):
+        """Two IDs that are very likely one person seen by two cameras, or None.
+
+        Compares the average look of each ID, which is far more reliable than
+        one crop. The two must pick each other out of everyone recently seen on
+        the other camera, by a clear margin. same_face(id_a, id_b) may return
+        False to veto (their faces differ). Returns (id_a, id_b, score, margin).
+
+        A camera's light and colours make everyone on it look a little alike,
+        which hides the differences between people. So when each camera has seen
+        enough people, a second comparison first removes the average look of
+        that camera (68 recorded scenes: right pairs joined 33% -> 46%, wrong
+        pairs 0.4% -> 0.8%).
+        """
+        now = time.time() if now is None else now
+        with self.lock:
+            recent = {
+                gid: identity for gid, identity in self.unknown_gallery.items()
+                if now - float(identity.get("last_seen") or 0) <= self.cross_merge_window
+                and identity.get("prototype") is not None
+            }
+            ready = [
+                gid for gid, identity in recent.items()
+                if len(identity.get("cameras", ())) == 1
+                and len(identity["embeddings"]) >= self.cross_merge_samples
+            ]
+            seen_on = {}
+            for gid, identity in recent.items():
+                for camera in identity.get("cameras", ()):
+                    seen_on.setdefault(camera, []).append(gid)
+            relative = {}  # camera -> {id: look without the camera's average}
+            for camera, gids in seen_on.items():
+                if len(gids) < self.cross_merge_relative_people:
+                    continue
+                looks = np.stack([self._normalize(recent[gid]["prototype"]) for gid in gids])
+                looks = looks - looks.mean(axis=0)
+                relative[camera] = dict(zip(gids, looks))
+            for id_a in ready:
+                camera_a = next(iter(recent[id_a]["cameras"]))
+                for id_b in ready:
+                    camera_b = next(iter(recent[id_b]["cameras"]))
+                    if camera_a >= camera_b:
+                        continue
+                    look = lambda x, y: self._cosine_similarity(recent[x]["prototype"], recent[y]["prototype"])
+                    score = look(id_a, id_b)
+                    if score < min(self.cross_merge_score, self.cross_merge_relative_score):
+                        continue
+                    rivals = [look(id_a, gid) for gid, identity in recent.items()
+                              if gid not in (id_a, id_b) and camera_b in identity.get("cameras", ())]
+                    rivals += [look(id_b, gid) for gid, identity in recent.items()
+                               if gid not in (id_a, id_b) and camera_a in identity.get("cameras", ())]
+                    # Nobody to compare with: the look alone must be very close.
+                    margin = score - max(rivals) if rivals else 0.0
+                    accepted = score >= self.cross_merge_score and (
+                        margin >= self.cross_merge_margin if rivals else score >= self.cross_merge_alone_score)
+                    if not accepted and camera_a in relative and camera_b in relative:
+                        on_a, on_b = relative[camera_a], relative[camera_b]
+                        other = [self._cosine_similarity(on_a[id_a], look_b)
+                                 for gid, look_b in on_b.items() if gid not in (id_a, id_b)]
+                        other += [self._cosine_similarity(look_a, on_b[id_b])
+                                  for gid, look_a in on_a.items() if gid not in (id_a, id_b)]
+                        relative_margin = self._cosine_similarity(on_a[id_a], on_b[id_b]) - max(other)
+                        accepted = (score >= self.cross_merge_relative_score
+                                    and relative_margin >= self.cross_merge_relative_margin)
+                        margin = relative_margin
+                    if not accepted:
+                        continue
+                    if same_face is not None and same_face(id_a, id_b) is False:
+                        continue
+                    return (id_a, id_b, score, margin)
+        return None
+
     def merge_identities(self, id_a, id_b, reason="", current_track=None):
         """Merge two UNK identities into the older one (lower number).
 
@@ -988,8 +1086,11 @@ class ReIDManager:
             number = lambda gid: int(re.search(r"(\d+)", gid).group(1)) if re.search(r"(\d+)", gid) else 10**9
             keep_id, drop_id = sorted((id_a, id_b), key=number)
             now = time.time()
+            # Two people in one picture are two people. The same person can be
+            # visible on two cameras at once when their views overlap.
             if (self._active_elsewhere(keep_id, current_track, now)
-                    and self._active_elsewhere(drop_id, current_track, now)):
+                    and self._active_elsewhere(drop_id, current_track, now)
+                    and self._visible_cameras(keep_id, now) & self._visible_cameras(drop_id, now)):
                 print(f"[REID MERGE REFUSED] {keep_id} and {drop_id} are both visible now")
                 return None
             keep, drop = self.unknown_gallery[keep_id], self.unknown_gallery.pop(drop_id)
@@ -1064,7 +1165,8 @@ class ReIDManager:
         print(f"[REID CAMERA RESET] " f"{camera_id} " f"tracks={len(stale_keys)}")
         return len(stale_keys)
 
-    def find_or_create(self, embedding, camera_id, track_key, frame=None, bbox=None, snapshot=None):
+    def find_or_create(self, embedding, camera_id, track_key, frame=None, bbox=None, snapshot=None,
+                       close_up=False):
         embedding = self._normalize(embedding)
         if embedding is None:
             return (None, 0.0)
@@ -1096,6 +1198,7 @@ class ReIDManager:
             state = self.track_states[track_key]
             state["camera_id"] = camera_id
             state["last_seen"] = now
+            state["close_up"] = bool(close_up)
             if bbox is not None:
                 state["last_bbox"] = bbox
 
@@ -1251,80 +1354,32 @@ class ReIDManager:
                     return (None, recovery_score)
 
             # =================================================
-            # NORMAL GALLERY RANKING
+            # GALLERY RANKING
+            #
+            # Only identities this person could be right now: not
+            # someone standing elsewhere in this camera's view, and
+            # not someone last seen hours ago (clothes change, so
+            # an old body sample says nothing).
             # =================================================
-            rankings = self._rank_gallery(track_embedding)
-            best_id = rankings[0][0]
-            best_score = rankings[0][1]
-
-            # =================================================
-            # ONLY ONE GLOBAL ID
-            # =================================================
-            if len(rankings) == 1:
-
-                # ---------------------------------------------
-                # STRONG MATCH
-                # ---------------------------------------------
-                if best_score >= self.single_match_threshold:
-                    return self._process_candidate_match(
-                        state=state,
-                        track_key=track_key,
-                        global_id=best_id,
-                        score=best_score,
-                        margin=None,
-                        track_embedding=track_embedding,
-                        camera_id=camera_id,
-                    )
-
-                # ---------------------------------------------
-                # CLEARLY NEW
-                # ---------------------------------------------
-                if best_score <= self.single_new_threshold:
-                    self._reset_candidate(state)
-                    state["new_count"] += 1
-                    print(
-                        f"[REID NOVEL] "
-                        f"{track_key} "
-                        f"vs {best_id} "
-                        f"score="
-                        f"{best_score:.3f} "
-                        f"{state['new_count']}"
-                        f"/"
-                        f"{self.new_id_frames}"
-                    )
-                    if state["new_count"] < self.new_id_frames or not self._in_view_long_enough(state, now):
-                        return (None, best_score)
-                    new_id = self._create_identity(
-                        embedding=track_embedding,
-                        camera_id=camera_id,
-                        frame=frame,
-                        initial_embeddings=state["samples"],
-                    )
-                    state["global_id"] = new_id
-                    return (new_id, best_score)
-
-                # ---------------------------------------------
-                # UNCERTAIN
-                # ---------------------------------------------
-                self._reset_candidate(state)
+            rankings, duplicate_of = self._eligible_rankings(
+                track_embedding, camera_id, track_key, bbox, now
+            )
+            if duplicate_of is not None:
+                # A second box on a person who already has an ID.
                 state["new_count"] = 0
-                print(
-                    f"[REID AMBIGUOUS] " f"{track_key} " f"only=" f"{best_id}:" f"{best_score:.3f}"
-                )
-                return (None, best_score)
-
-            # =================================================
-            # MULTIPLE GLOBAL IDS
-            # =================================================
-            second_id = rankings[1][0]
-            second_score = rankings[1][1]
+                self._reset_candidate(state)
+                return (None, 0.0)
+            best_id, best_score = rankings[0] if rankings else (None, 0.0)
+            second_score = rankings[1][1] if len(rankings) > 1 else 0.0
             margin = best_score - second_score
-            threshold = self._required_threshold(best_id, camera_id)
 
-            # =================================================
             # CLEAR EXISTING MATCH
-            # =================================================
-            if best_score >= threshold and margin >= self.min_margin:
+            if (
+                best_id is not None
+                and best_score >= self._required_threshold(best_id, camera_id)
+                and margin >= self.min_margin
+            ):
+                state["unsure_count"] = 0
                 return self._process_candidate_match(
                     state=state,
                     track_key=track_key,
@@ -1334,52 +1389,175 @@ class ReIDManager:
                     track_embedding=track_embedding,
                     camera_id=camera_id,
                 )
-
-            # =================================================
-            # POSSIBLE EXISTING IDENTITY
-            # =================================================
-            if best_score >= self.new_person_threshold:
-                self._reset_candidate(state)
-                state["new_count"] = 0
-                print(
-                    f"[REID AMBIGUOUS] "
-                    f"{track_key} "
-                    f"best="
-                    f"{best_id}:"
-                    f"{best_score:.3f} "
-                    f"second="
-                    f"{second_id}:"
-                    f"{second_score:.3f} "
-                    f"margin="
-                    f"{margin:.3f}"
-                )
-                return (None, best_score)
-
-            # =================================================
-            # CLEARLY NEW
-            # =================================================
             self._reset_candidate(state)
-            state["new_count"] += 1
-            print(
-                f"[REID NOVEL] "
-                f"{track_key} "
-                f"best="
-                f"{best_id}:"
-                f"{best_score:.3f} "
-                f"{state['new_count']}"
-                f"/"
-                f"{self.new_id_frames}"
-            )
-            if state["new_count"] < self.new_id_frames:
-                return (None, best_score)
+
+            # POSSIBLE EXISTING IDENTITY: wait for more views, but not
+            # forever. People used to stay plain "Unknown" for as long
+            # as they were in view when the score was in between.
+            if best_score >= self.new_person_threshold:
+                state["new_count"] = 0
+                state["unsure_count"] = state.get("unsure_count", 0) + 1
+                if (
+                    state["unsure_count"] < self.unsure_samples
+                    or not self._in_view_long_enough(state, now, unsure=True)
+                ):
+                    return (None, best_score)
+                if (
+                    best_score >= self.unsure_match_threshold
+                    and margin >= self.unsure_match_margin
+                ):
+                    state["global_id"] = best_id
+                    state["unsure_count"] = 0
+                    self._update_identity(best_id, track_embedding, camera_id)
+                    print(f"[REID MATCH] {track_key} -> {best_id} score={best_score:.3f} "
+                          f"margin={margin:.3f} after {self.unsure_samples} samples")
+                    return (best_id, best_score)
+                reason = "no clear match"
+            else:
+                state["new_count"] += 1
+                if (
+                    state["new_count"] < self.new_id_frames
+                    or not self._in_view_long_enough(state, now)
+                ):
+                    return (None, best_score)
+                reason = "new person"
             new_id = self._create_identity(
                 embedding=track_embedding,
                 camera_id=camera_id,
                 frame=frame,
                 initial_embeddings=state["samples"],
             )
+            print(f"[REID CREATE] {track_key} -> {new_id} {reason}, "
+                  f"best={best_id}:{best_score:.3f}")
             state["global_id"] = new_id
+            state["unsure_count"] = 0
             return (new_id, best_score)
+
+    # =========================================================
+    # WHO IS VISIBLE NOW
+    # =========================================================
+
+    def touch_tracks(self, camera_id, tracks, now=None):
+        """Tell the manager which confirmed tracks are visible in this frame.
+
+        tracks: {track_key: (global_id, bbox)}. Confirmed tracks no longer go
+        through find_or_create, so without this their position was forgotten
+        after track_timeout and a broken track could not get its ID back.
+        """
+        now = time.time() if now is None else now
+        with self.lock:
+            for track_key, (global_id, bbox) in tracks.items():
+                global_id = self.resolve(global_id)
+                identity = self.unknown_gallery.get(global_id)
+                if identity is None:
+                    continue
+                state = self.track_states.setdefault(track_key, self._new_state(camera_id, now))
+                state["global_id"] = global_id
+                state["camera_id"] = camera_id
+                state["last_seen"] = now
+                state["last_bbox"] = self._clean_bbox(bbox) or state.get("last_bbox")
+                identity["last_seen"] = now
+                identity["last_camera"] = camera_id
+
+    @staticmethod
+    def _new_state(camera_id, now, bbox=None):
+        return {
+            "samples": [], "candidate_id": None, "candidate_count": 0, "new_count": 0,
+            "global_id": None, "weak_count": 0, "camera_id": camera_id, "first_seen": now,
+            "last_seen": now, "last_sample_time": 0.0, "last_bbox": bbox,
+            "handoff_id": None, "handoff_source": None, "handoff_scores": [],
+        }
+
+    def _eligible_rankings(self, query, camera_id, track_key, bbox, now):
+        """Gallery ranking without identities this track cannot be.
+
+        Returns (rankings, duplicate_of). duplicate_of is the ID of a visible
+        person whose box nearly coincides with this one.
+        """
+        visible = set()
+        for key, state in self.track_states.items():
+            if (key == track_key or state.get("global_id") is None
+                    or state.get("camera_id") != camera_id
+                    or now - state.get("last_seen", 0) > self.visible_window):
+                continue
+            other = state.get("last_bbox")
+            if bbox is not None and other is not None and self._bbox_metrics(bbox, other)[0] >= 0.60:
+                return ([], state["global_id"])
+            visible.add(state["global_id"])
+        return ([
+            (gid, score) for gid, score in self._rank_gallery(query)
+            if gid not in visible
+            and now - float(self.unknown_gallery[gid].get("last_seen") or 0) <= self.body_max_age
+        ], None)
+
+    def learn_view(self, global_id, embedding, camera_id):
+        """Store another view of a person whose track is already confirmed.
+
+        The track itself proves it is the same person, so side and back views
+        are kept too; before, only near-copies of the first view were stored
+        and people were not recognised when they came back facing away.
+        Returns False when the crop clearly looks like somebody else.
+        """
+        embedding = self._normalize(embedding)
+        if embedding is None:
+            return True
+        with self.lock:
+            identity = self.unknown_gallery.get(self.resolve(global_id))
+            if identity is None:
+                return True
+            own = self._identity_score(embedding, identity)
+            nearest = max((self._cosine_similarity(embedding, e) for e in identity["embeddings"]), default=0.0)
+            if own < self.new_person_threshold:
+                others = [score for gid, score in self._rank_gallery(embedding)
+                          if gid != self.resolve(global_id)]
+                return not (others and others[0] >= own + self.min_margin)
+            if nearest < 0.92:
+                identity["embeddings"].append(embedding.copy())
+                if len(identity["embeddings"]) > self.max_gallery_embeddings:
+                    # Keep the first samples (surest) and the newest views.
+                    del identity["embeddings"][3]
+                identity["prototype"] = self._build_prototype(identity["embeddings"])
+                identity["detection_count"] = identity.get("detection_count", 0) + 1
+                self._save_identity(self.resolve(global_id))
+            return True
+
+    def clear(self, backup_dir=None):
+        """Forget every unknown person. Files are moved to backup_dir, if given.
+
+        Numbering continues, so an old log entry can never be mistaken for a
+        new person with the same ID. Returns the IDs removed.
+        """
+        with self.lock:
+            removed = list(self.unknown_gallery)
+        for global_id in removed:
+            self.remove(global_id, backup_dir)
+        with self.lock:
+            self.track_states.clear()
+            self.aliases = {}
+            self._save_aliases()
+        return removed
+
+    def remove(self, global_id, backup_dir=None):
+        """Forget one unknown person. Returns True if they existed."""
+        with self.lock:
+            global_id = self.resolve(global_id)
+            if self.unknown_gallery.pop(global_id, None) is None:
+                return False
+            for key in [k for k, state in self.track_states.items() if state.get("global_id") == global_id]:
+                self.track_states.pop(key, None)
+            for old in [old for old, new in self.aliases.items() if new == global_id]:
+                self.aliases.pop(old, None)
+            for path in (self._embedding_file(global_id),
+                         os.path.join(self.snapshot_dir, f"{global_id}.jpg")):
+                if not os.path.exists(path):
+                    continue
+                if backup_dir:
+                    os.makedirs(backup_dir, exist_ok=True)
+                    os.replace(path, os.path.join(backup_dir, os.path.basename(path)))
+                else:
+                    os.remove(path)
+            self._save_metadata()
+            return True
 
     # =========================================================
     # CAMERAS FOR GLOBAL ID

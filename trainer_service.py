@@ -292,13 +292,13 @@ def create_job():
         return fail("Dataset not found or still importing.", 404)
     kind = report.get("type", "detection")
     violence = kind == "violence"
-    base = VIOLENCE_BASE if violence else body.get("base_model", "yolo11n.pt")
+    base = VIOLENCE_BASE if violence else body.get("base_model", "yolo11s.pt")
     if not violence and base not in base_models():
         return fail("Choose one of the listed base models.")
     try:
-        epochs = int(body.get("epochs", 12 if violence else 50))
+        epochs = int(body.get("epochs", 12 if violence else 40))
         imgsz = 224 if violence else int(body.get("imgsz", 640))
-        batch = int(body.get("batch", 4 if violence else 8))
+        batch = int(body.get("batch", 4 if violence else 16))
     except (TypeError, ValueError):
         return fail("Epochs, image size and batch must be numbers.")
     if not 1 <= epochs <= 300:

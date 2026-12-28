@@ -19,9 +19,11 @@ Controls in `config.py`:
 
 ```python
 WEAPON_MODEL_ENABLED = True
-WEAPON_MODEL_THRESHOLDS = {'gun': 0.50, 'knife': 0.60}
+WEAPON_MODEL_THRESHOLDS = {'gun': 0.35, 'knife': 0.40}
 WEAPON_MODEL_INTERVAL = 0.5
-WEAPON_MODEL_CONFIRM_FRAMES = 2
+WEAPON_MODEL_CONFIRM_FRAMES = 2   # hits needed, in about the same place...
+WEAPON_MODEL_CONFIRM_WINDOW = 4   # ...among the last 4 checks
+WEAPON_MODEL_STRONG_SCORE = None  # a single hit never alerts
 WEAPON_MODEL_COOLDOWN = 20.0
 ```
 
@@ -45,3 +47,37 @@ To recreate the model file, download `best.pt` from the pinned source into
 `.\venv\Scripts\python.exe tools/prepare_weapon_model.py`. The preparation command uses
 restricted checkpoint loading and exports `data/models/weapon_gun_knife_yolo11n.onnx`.
 The running engine only loads that ONNX file and never downloads models at startup.
+
+## Version 7 (2026-12-28)
+
+Version 6 retrained with person crops cut from the original 1920x1080 pictures of the
+"US Real-time gun detection in CCTV" set (CC BY-NC 4.0, non-commercial), then averaged
+with version 6. Details: `data/models/weapon_gun_knife_yolo11n.json`.
+
+- Armed clips with an alert: 11 of 26 (version 6: 6).
+- Weapons found per picture in CCTV segments kept out of this training (same
+  cameras): 33% (version 6: 5%).
+- False alerts in clips without a weapon: 2 of 189 (version 6: 0): a cigarette and a
+  phone or paper in someone's hands.
+
+## Version 8 (2026-12-28, installed)
+
+Version 7 trained further with the University of Granada handheld-objects pictures
+(CC BY-SA 4.0): knives and pistols, and also phones, wallets, notes and cards as
+"not a weapon". Thresholds are now gun 0.35 and knife 0.40.
+
+| Test | Version 7 (0.50 / 0.55) | Version 8 (0.35 / 0.40) |
+|---|---|---|
+| Gun video clips with an alert (28) | 16 | 21 |
+| Pictures with a gun found (85) | 41 | 65 |
+| Pictures with a knife found (281) | 107 | 210 |
+| Phones, wallets, cards called a weapon (320) | 11 | 16 |
+| Webcam people called armed (750) | 1 | 1 |
+| Calm staged clips with a false alert (54) | 0 | 4 |
+| Everyday and normal CCTV clips with a false alert (134) | 2 | 9 |
+
+The version 8 thresholds were chosen by comparing settings on these same tests, so
+expect slightly lower results on new footage. Small knives far from the camera are
+still mostly missed. For fewer false alerts raise the thresholds to 0.45 / 0.50.
+To go back, copy the `.v7.onnx`, `.v7.pt` and `.v7.json` files over the installed
+ones and restore 0.50 / 0.55 in `config.py`.

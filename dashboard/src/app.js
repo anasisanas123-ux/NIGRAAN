@@ -69,6 +69,7 @@ app.use('/api', mediaRoutes(searchManager));
 // The trainer is left running when the dashboard stops, so a training job survives a restart.
 const trainer = require('./services/trainerManager').createTrainerManager();
 app.use('/api/training', require('./routes/training')(trainer));
+app.use('/api/system', require('./routes/system'));
 app.get('/media/:kind/{*rest}', mediaRoutes.mediaHandler);
 for (const signal of ['exit', 'SIGINT', 'SIGTERM']) {
   process.on(signal, () => { searchManager.stopService(); if (signal !== 'exit') process.exit(0); });

@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 import threading
 
 import numpy as np
@@ -687,6 +687,22 @@ class AnonymousFaceReID:
             except Exception as error:
                 print(f"[ANON FACE RETIRE ERROR] {global_id}: {error}")
             return True
+
+    def remove(self, global_id):
+        """Delete an unknown person's face samples. Returns True if they existed."""
+        with self.lock:
+            existed = self.gallery.pop(global_id, None) is not None
+            self._identity_path(global_id).unlink(missing_ok=True)
+            return existed
+
+    def same_person(self, id_a, id_b, different_below=0.30):
+        """False when both have face samples and no pair is alike; None if unknown."""
+        with self.lock:
+            a, b = self.gallery.get(id_a), self.gallery.get(id_b)
+            if not a or not b:
+                return None
+            best = float(np.max(np.stack(a) @ np.stack(b).T))
+        return False if best < different_below else True
 
     def merge(self, keep_id, drop_id):
         """Move drop_id's face samples into keep_id and delete drop_id."""

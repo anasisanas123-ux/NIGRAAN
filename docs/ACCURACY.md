@@ -7,15 +7,50 @@ somewhat lower results on new cameras.
 
 | Part | Test | Correct | Found | False alerts |
 |---|---|---|---|---|
-| Face recognition | 60 people passing cameras, 4 recordings | 87% | 52 of 60 named | 0 wrong names |
+| Face recognition | 76 passes by enrolled people and 50 by strangers, 5 new recordings | 93% | 71 of 76 named | 0 wrong names |
 | Person detection | crowded office / lobby, two cameras | - | 95% / 91% | - |
-| Unknown-person IDs | same recordings, right ID when one is shown | 85% / 84% | 9 / 10 IDs for 7 people | - |
+| Unknown-person IDs | 5 two-camera scenes, 7 people each, right ID when one is shown | 91% | about 8 IDs for 7 people | - |
 | Weapons, video | 28 gun clips, 188 clips without a weapon | 94% | 21 of 28 | 7 of 188 |
 | Weapons, pictures | 366 gun/knife, 320 phones, wallets, cards | 76% | 214 of 366 | 12 of 320 |
 | Violence, real CCTV | 35 fights, 45 normal videos | 95% | 31 of 35 | 0 of 45 |
 | Violence, acted | 187 acted fights, 90 calm clips | 81% | 135 of 187 | 2 of 90 |
 | Fire and smoke (installed version 2) | 22 fire/smoke, 118 other videos | 94% | 20 of 22 | 6 of 118 |
 | Hard hat | its own test pictures | mAP50 0.92 | - | - |
+
+## New face and body models (2026-12-29)
+
+ArcFace was trained mostly on clear photos, so it was compared with AdaFace, which was
+trained to handle unclear faces. Bodies are now described by PersonViT, tuned on indoor
+multi-camera recordings (MMPTracking), with OSNet as a second opinion. A track also gives
+up its unknown ID when it suddenly looks much more like another numbered person.
+
+| Test | Before | Now |
+|---|---|---|
+| People named by the full engine, 5 ChokePoint recordings not used before | 67 of 76 | 71 of 76 |
+| Single faces recognised at the live level (2,227 faces, same recordings) | 91.3% | 95.7% |
+| The same faces at half size | 85.5% | 93.2% |
+| Highest score of a stranger (level 0.60) | 0.50 | 0.47 |
+| QMUL-SurvFace, very small CCTV faces, pairs judged correctly | 62.7% | 68.7% |
+| Right person first on another camera, scenes kept out of training | 72% | 82% |
+| Right unknown ID when one is shown, 5 scenes, 2 runs each | 87% | 91% |
+| Time per face / for one body | 7.3 / 15.7 ms | 10.6 / 23.1 ms |
+
+- Repeated runs of one scene differ by up to 10 points, so the ID gain is small but it
+  appeared in the average of both runs. The five people still missed were in view for less than a second.
+- One person whose photos failed the enrolment checks is not counted.
+- AdaFace scores are shifted onto the ArcFace scale, so all levels in `config.py` stay valid.
+- Tried and not used: SigLIP 2 for bodies (79%, too large), longer PersonViT training
+  (it got worse on new scenes), looser joining across cameras (more wrong joins), and
+  checking people more often after they cross (no gain).
+
+The model files are not in this repository. `tools/prepare_face_model.py` downloads and
+prepares AdaFace. Without `data/models/face_adaface_ir101.onnx` the engine uses ArcFace,
+and without `data/models/person_reid_vit_s.pt` only OSNet. Each model keeps its own face
+and body data. At the first start with AdaFace everybody is enrolled again from their saved
+photos; `data/embeddings/adaface/converted.json` lists who needs new photos.
+
+Sources: AdaFace (MIT code; WebFace12M weights, research use), PersonViT (Apache-2.0;
+MSMT17 weights, research use), ChokePoint, MMPTracking and QMUL-SurvFace (research use).
 
 ## Where it is still weak
 

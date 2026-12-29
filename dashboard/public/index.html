@@ -740,17 +740,17 @@ body::after{
       <div class="feature-card">
         <div class="feature-icon">&#128065;</div>
         <div class="feature-title">Real-Time Face Recognition</div>
-        <div class="feature-desc">ArcFace ResNet50 trained on 600K identities accurately identifies registered students even in challenging lighting and angles.</div>
+        <div class="feature-desc">Names enrolled people from the front and the side. AdaFace is used because it was trained for unclear faces; ArcFace takes over if its file is missing.</div>
       </div>
       <div class="feature-card">
         <div class="feature-icon">&#128100;</div>
         <div class="feature-title">Full Body Detection</div>
-        <div class="feature-desc">YOLOv8s detects persons even when their face is not visible, enabling continuous tracking throughout the camera frame.</div>
+        <div class="feature-desc">YOLO11s, tuned on high cameras and crowds, finds people even when their face is not visible, so tracking continues.</div>
       </div>
       <div class="feature-card">
         <div class="feature-icon">&#128257;</div>
         <div class="feature-title">Cross-Camera Tracking</div>
-        <div class="feature-desc">OSNet body re-identification assigns consistent IDs to persons across multiple cameras using appearance embeddings.</div>
+        <div class="feature-desc">PersonViT and OSNet compare clothing and body shape, so a person can keep one ID on several cameras.</div>
       </div>
       <div class="feature-card">
         <div class="feature-icon">&#9888;</div>
@@ -790,11 +790,11 @@ body::after{
     <div class="section-sub">Modern AI and web technologies working in concert</div>
     <div class="tech-grid">
       <div class="tech-badge">Python 3.11</div>
-      <div class="tech-badge">ArcFace ResNet50</div>
-      <div class="tech-badge">RetinaFace</div>
-      <div class="tech-badge">YOLOv8s</div>
-      <div class="tech-badge">OSNet ReID</div>
-      <div class="tech-badge">DeepSORT</div>
+      <div class="tech-badge">AdaFace IR101</div>
+      <div class="tech-badge">SCRFD</div>
+      <div class="tech-badge">YOLO11s</div>
+      <div class="tech-badge">PersonViT + OSNet</div>
+      <div class="tech-badge">BoT-SORT</div>
       <div class="tech-badge">InsightFace</div>
       <div class="tech-badge">OpenCV</div>
       <div class="tech-badge">PyTorch</div>

@@ -81,9 +81,21 @@ class BodyReID:
         torchreid.utils.load_pretrained_weights(self.model, self.model_path)
         self.model = self.model.to(self.device)
         self.model.eval()
+        # The tuned transformer, if present, does most of the work; OSNet adds a
+        # second opinion. A constant keeps the scores on OSNet's scale, which the
+        # rules in ReIDManager were measured on.
+        self.partner = None
+        self.embedding_size = 512
+        partner = getattr(config, "BODY_REID_VIT", None)
+        if partner and os.path.exists(partner):
+            from python_engine.person_vit import PersonViT
+            network = PersonViT()
+            network.load_state_dict(torch.load(partner, map_location="cpu", weights_only=True))
+            self.partner = network.to(self.device).eval()
+            self.embedding_size = 384 + 512 + 1
         print("\n========================================")
         print("BodyReID ready")
-        print("Model      : OSNet x1.0")
+        print("Model      : " + ("PersonViT-S + OSNet x1.0" if self.partner is not None else "OSNet x1.0"))
         print("Dataset    : MSMT17" + (" + multi-camera fine-tuning" if self.model_path == tuned else " combineall"))
         print("Checkpoint : " + os.path.basename(self.model_path))
         print(f"Device     : {self.device}")
@@ -104,6 +116,26 @@ class BodyReID:
         if not np.isfinite(norm) or norm <= 1e-10:
             return None
         return embedding / norm
+
+    def _describe(self, batch):
+        """Features of prepared pictures (each averaged with its mirror image)."""
+        with torch.inference_mode():
+            size = len(batch)
+            if self.flip_test:
+                batch = torch.cat([batch, torch.flip(batch, dims=[3])], dim=0)
+            def run(network):
+                features = network(batch).float()
+                return (features[:size] + features[size:]) * 0.5 if self.flip_test else features
+            features = run(self.model)
+            partner = getattr(self, "partner", None)
+            if partner is not None:
+                weight, shift = config.REID_OSNET_SHARE, config.REID_SCORE_SHIFT
+                with torch.autocast(self.device.type, enabled=self.device.type == "cuda"):
+                    main = run(partner)
+                unit = torch.nn.functional.normalize
+                constant = torch.full((size, 1), (shift * (1 + weight ** 2)) ** 0.5, device=batch.device)
+                features = torch.cat([unit(main, dim=1), weight * unit(features, dim=1), constant], dim=1)
+            return features.detach().cpu().numpy()
 
     # =========================================================
     # PREPARE BODY CROP
@@ -157,19 +189,7 @@ class BodyReID:
         if tensor is None:
             return None
         try:
-            model_input = tensor
-            if self.flip_test:
-                model_input = torch.cat(
-                    [tensor, torch.flip(tensor, dims=[3])],
-                    dim=0,
-                )
-            with torch.inference_mode():
-                features = self.model(model_input)
-            if self.flip_test:
-                features = (features[0] + features[1]) * 0.5
-            features = features.detach().cpu().numpy().flatten()
-            embedding = self._normalize_embedding(features)
-            return embedding
+            return self._normalize_embedding(self._describe(tensor)[0])
         except Exception as error:
             print(f"[BODY REID ERROR] " f"{error}")
             return None
@@ -194,18 +214,7 @@ class BodyReID:
             return results
         batch = torch.stack(tensors).to(self.device)
         try:
-            model_input = batch
-            if self.flip_test:
-                model_input = torch.cat(
-                    [batch, torch.flip(batch, dims=[3])],
-                    dim=0,
-                )
-            with torch.inference_mode():
-                features = self.model(model_input)
-            if self.flip_test:
-                batch_size = len(batch)
-                features = (features[:batch_size] + features[batch_size:]) * 0.5
-            features = features.detach().cpu().numpy()
+            features = self._describe(batch)
             for original_index, feature in zip(valid_indices, features):
                 results[original_index] = self._normalize_embedding(feature)
         except Exception as error:

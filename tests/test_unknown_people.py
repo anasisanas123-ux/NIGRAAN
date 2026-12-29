@@ -104,6 +104,18 @@ class UnknownPeopleTests(unittest.TestCase):
         self.watch("cam_a_2", person(2), RIGHT)
         self.assertFalse(self.reid.learn_view(first, person(2), "cam_a"))
 
+    def test_a_look_that_fits_somebody_else_better_is_not_learned(self):
+        first, second = self.make(person(1), "cam_a"), self.make(person(2), "cam_a")
+        mix = lambda x: self.reid._normalize(x * person(1) + person(2))
+        stored = len(self.reid.unknown_gallery[first]["embeddings"])
+        for share, keeps in ((0.80, False), (0.97, True)):   # clearly the other one / unsure
+            look = mix(share)
+            own, other = (self.reid._identity_score(look, self.reid.unknown_gallery[g]) for g in (first, second))
+            self.assertGreater(other, own)
+            self.reid.swap_score, self.reid.swap_margin = 0.6, 0.10
+            self.assertEqual(self.reid.learn_view(first, look, "cam_a"), keeps, (own, other))
+            self.assertEqual(len(self.reid.unknown_gallery[first]["embeddings"]), stored)
+
     def make(self, embedding, camera, count=6):
         views = [view(embedding, 0.97, seed=200 + n) for n in range(count)]
         return self.reid._create_identity(embedding, camera, initial_embeddings=views)

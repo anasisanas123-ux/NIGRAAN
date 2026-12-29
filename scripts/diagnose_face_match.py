@@ -25,6 +25,9 @@ def main():
     from insightface.app import FaceAnalysis
     app = FaceAnalysis(name='antelopev2',providers=['CPUExecutionProvider'])
     app.prepare(ctx_id=-1,det_size=(1280,1280))
+    if config.FACE_DATA_TAG:
+        from python_engine.face_model import AdaFace
+        app.models['recognition'] = AdaFace(config.FACE_MODEL,providers=['CPUExecutionProvider'])
     rec = ArcFaceRecognizer.__new__(ArcFaceRecognizer)
     rec.gallery_lock = threading.RLock(); rec.load_database(); rec._build_matrix()
     observations = []

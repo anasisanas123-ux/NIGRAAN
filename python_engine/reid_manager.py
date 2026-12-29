@@ -54,6 +54,8 @@ class ReIDManager:
         # AI rate, 8 frames is only about one second).
         self.new_id_min_seconds = float(getattr(config, "REID_NEW_ID_MIN_SECONDS", 6.0))
         self.close_up_min_seconds = float(getattr(config, "REID_CLOSE_UP_MIN_SECONDS", 2.5))
+        self.swap_score = float(getattr(config, "REID_SWAP_SCORE", 0.75))
+        self.swap_margin = float(getattr(config, "REID_SWAP_MARGIN", 0.10))
         self.new_person_threshold = getattr(config, "REID_NEW_PERSON_THRESHOLD", 0.50)
 
         # Between "clearly the same" and "clearly new": after this many samples
@@ -147,7 +149,7 @@ class ReIDManager:
         # STORAGE
         # =====================================================
         self.snapshot_dir = os.path.join(config.DATA_DIR, "snapshots")
-        self.gallery_dir = os.path.join(config.DATA_DIR, "reid_gallery")
+        self.gallery_dir = os.path.join(config.DATA_DIR, "reid_gallery", getattr(config, "BODY_DATA_TAG", ""))
         self.metadata_path = os.path.join(self.gallery_dir, "gallery.json")
         os.makedirs(self.snapshot_dir, exist_ok=True)
         os.makedirs(self.gallery_dir, exist_ok=True)
@@ -343,6 +345,7 @@ class ReIDManager:
     # =========================================================
 
     def _load_gallery(self):
+        self.next_global_id = self._highest_id_file() + 1
         if not os.path.exists(self.metadata_path):
             return
         try:
@@ -382,11 +385,17 @@ class ReIDManager:
 
     def _highest_id_file(self):
         """The highest number ever used, so removed IDs are not given out again."""
-        try:
-            with open(os.path.join(self.gallery_dir, "last_id.txt"), encoding="utf-8") as file:
-                return int(file.read().strip() or 0)
-        except (OSError, ValueError):
-            return 0
+        numbers = [0]
+        base = os.path.join(config.DATA_DIR, "reid_gallery")
+        for folder in {base, self.gallery_dir}:  # base: numbers used with an earlier body model
+            try:
+                with open(os.path.join(folder, "last_id.txt"), encoding="utf-8") as file:
+                    numbers.append(int(file.read().strip() or 0))
+            except (OSError, ValueError):
+                pass
+            if folder != self.gallery_dir and os.path.isdir(folder):
+                numbers += [int(m.group(1)) for m in (re.match(r"UNK-(\d+)", n) for n in os.listdir(folder)) if m]
+        return max(numbers)
 
     # =========================================================
     # CLEAN EXPIRED TRACK STATES
@@ -1507,10 +1516,19 @@ class ReIDManager:
                 return True
             own = self._identity_score(embedding, identity)
             nearest = max((self._cosine_similarity(embedding, e) for e in identity["embeddings"]), default=0.0)
+            now = time.time()
+            other = max((score for gid, score in self._rank_gallery(embedding)
+                         if gid != self.resolve(global_id)
+                         and now - float(self.unknown_gallery[gid].get("last_seen") or 0) <= self.body_max_age),
+                        default=0.0)
             if own < self.new_person_threshold:
-                others = [score for gid, score in self._rank_gallery(embedding)
-                          if gid != self.resolve(global_id)]
-                return not (others and others[0] >= own + self.min_margin)
+                return other < own + self.min_margin
+            # The tracker can jump to somebody walking past. Storing that look here
+            # would teach this ID the wrong person and hide the mistake for good.
+            if other >= self.swap_score and other >= own + self.swap_margin:
+                return False
+            if other > own:
+                return True  # not sure: keep the ID, learn nothing
             if nearest < 0.92:
                 identity["embeddings"].append(embedding.copy())
                 if len(identity["embeddings"]) > self.max_gallery_embeddings:

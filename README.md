@@ -10,15 +10,15 @@ logs, alerts and reports.
 ## Features
 
 **Face recognition**
-- Real-time recognition with InsightFace (SCRFD face detector + ArcFace),
-  accelerated on an NVIDIA GPU.
+- Real-time recognition with SCRFD (face detector) and AdaFace, on an NVIDIA GPU.
+  ArcFace is used when the AdaFace file is missing.
 - Works on front and side views (up to about 75°). Side views must pass stricter
   checks, so a turned face is not given the wrong name.
 - Everyone enrolled in the database is shown by name. Anyone else gets an Unknown
   ID (`UNK-001`, `UNK-002`, ...) that stays the same when they come back.
 - Several people in view each keep their own ID, including look-alikes such as
   siblings.
-- Person tracking (YOLO11s fine-tuned for high cameras and crowds, + BoT-SORT) and body re-identification (fine-tuned OSNet) keep a
+- Person tracking (YOLO11s fine-tuned for high cameras and crowds, + BoT-SORT) and body re-identification (fine-tuned PersonViT + OSNet) keep a
   person's identity while their face is turned away.
 - Works with USB webcams and IP/CCTV cameras (RTSP).
 - Recognition zones: draw an area on a camera, and only people inside it are
@@ -49,14 +49,14 @@ restricted areas, expired-visitor alerts, and violence and weapon detection
 | Part | Technology |
 |---|---|
 | AI engine | Python 3.11, Flask (port 5001), OpenCV, PyTorch, ONNX Runtime GPU |
-| Models | InsightFace antelopev2, YOLO11s (fine-tuned) + BoT-SORT, OSNet (torchreid, fine-tuned), X3D-M (violence), YOLO11s (weapons), CLIP (appearance search) |
+| Models | InsightFace antelopev2 (SCRFD), AdaFace IR101, YOLO11s (fine-tuned) + BoT-SORT, PersonViT-S + OSNet (fine-tuned), X3D-M (violence), YOLO11s (weapons), CLIP (appearance search) |
 | Dashboard | Node.js, Express, Socket.IO (port 3000) |
 | Database | MongoDB |
 
 ```
 Webcam / CCTV (RTSP)
    └─> camera_stream ─> camera_worker: person detection + tracking
-                          ─> face detection + ArcFace match ─> body Re-ID
+                          ─> face detection + AdaFace match ─> body Re-ID
                           ─> presence events (entered / exit / ...)
    └─> engine_api (Flask :5001) ─> dashboard (Express :3000, Socket.IO) ─> browser
                                      └─> MongoDB (people, logs, unknowns, attendance)
@@ -93,7 +93,9 @@ After setup:
 1. Optional second camera: put its RTSP address in `.env` (examples inside).
    Camera A is the PC webcam, device `0` in `config.py`; change it if your
    webcam is a different device (for example when OBS Virtual Camera is installed).
-2. Start the project (below), open the dashboard and enroll your face on the
+2. Better face recognition: run `venv\Scripts\python.exe tools\prepare_face_model.py` once
+   (downloads about 260 MB). Without it the engine uses ArcFace. See `docs/ACCURACY.md`.
+3. Start the project (below), open the dashboard and enroll your face on the
    **Enroll** page. Face data and photos are never stored in the repository.
 
 <details><summary>Manual setup (what the script does)</summary>
@@ -184,7 +186,7 @@ None of these change face recognition, Re-ID or tracking.
 Occasional-use scripts, run from the project folder: `tools/enroll_from_cctv.py`, `tools/capture_from_cctv.py` and `tools/check_embeddings.py`
 (command-line enrollment), `tools/evaluate_faces.py`, `tools/evaluate_reid.py` and
 `tools/evaluate_gait.py` (evaluation), `tools/download_violence_model.py`, `tools/prepare_weapon_model.py`,
-`tools/verify_weapon_model.py` and `tools/verify_behavior_model.py` (optional models).
+`tools/prepare_face_model.py`, `tools/verify_weapon_model.py` and `tools/verify_behavior_model.py` (optional models).
 Earlier versions and removed legacy code are in the Git history.
 
 ## Camera performance

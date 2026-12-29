@@ -3,6 +3,7 @@ import threading
 
 import numpy as np
 
+import config
 from python_engine.runtime_helpers import save_npy_atomic
 
 
@@ -44,6 +45,7 @@ class AnonymousFaceReID:
                 project_root
                 / "data"
                 / "anonymous_face_gallery"
+                / getattr(config, "FACE_DATA_TAG", "")
             )
 
         self.gallery_dir = Path(

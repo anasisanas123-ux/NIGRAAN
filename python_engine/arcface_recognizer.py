@@ -34,6 +34,11 @@ class ArcFaceRecognizer:
             allowed_modules=['detection', 'recognition', 'landmark_3d_68'],
         )
         self.app.prepare(ctx_id=0, det_size=(1280, 1280))
+        self.model_name = 'ArcFace ResNet100'
+        if getattr(config, 'FACE_DATA_TAG', ''):
+            from python_engine.face_model import AdaFace
+            self.app.models['recognition'] = AdaFace(config.FACE_MODEL)
+            self.model_name = 'AdaFace IR101'
         # The same detector again, only for person crops. ONNX Runtime re-tunes a
         # network every time its input size changes: switching one copy between
         # 960 and 640 took 28 ms per call instead of 7.5 ms.
@@ -52,9 +57,10 @@ class ArcFaceRecognizer:
         self.gallery_lock     = threading.RLock()
         self.gallery_version  = 0
 
+        self._convert_earlier_people()
         self.load_database()
         self._build_matrix()
-        print(f"ArcFaceRecognizer ready (SCRFD + ResNet100) â€” "
+        print(f"ArcFaceRecognizer ready (SCRFD + {self.model_name}) â€” "
               f"{len(self.known_embeddings)} students loaded")
 
     def _second_detector(self):
@@ -67,6 +73,49 @@ class ArcFaceRecognizer:
         except Exception as error:  # slower, but the results are the same
             print(f"[FACE] one detector for frames and crops: {type(error).__name__}: {error}")
             return None
+
+    def _convert_earlier_people(self):
+        """First start with a new face model: enrol everybody again from their saved photos.
+
+        The earlier model's data stays in the folder above and is only read. People
+        without saved photos are listed in converted.json; they need new photos.
+        """
+        folder, tag = config.EMBEDDINGS_DIR, getattr(config, 'FACE_DATA_TAG', '')
+        earlier = os.path.dirname(folder)
+        marker = os.path.join(folder, 'converted.json')
+        if not tag or os.path.basename(folder) != tag or os.path.exists(marker) or not os.path.isdir(earlier):
+            return
+        people = sorted(name[:-4] for name in os.listdir(earlier) if name.endswith('.npy'))
+        names, roles = {}, {}
+        try:
+            with open(os.path.join(earlier, 'names.txt'), encoding='utf-8-sig') as handle:
+                names = dict(line.strip().split(',', 1) for line in handle if ',' in line)
+            with open(os.path.join(earlier, 'roles.json'), encoding='utf-8') as handle:
+                roles = json.load(handle)
+        except (OSError, ValueError):
+            pass
+        photo_folders = os.listdir(config.RAW_IMAGES_DIR) if os.path.isdir(config.RAW_IMAGES_DIR) else []
+        done, missing = [], []
+        for person in people:
+            info = roles.get(person, {})
+            if os.path.exists(os.path.join(folder, f'{person}.npy')):
+                done.append(person)
+                continue
+            match = next((name for name in photo_folders if name == person or name.startswith(person + '_')), None)
+            try:
+                if match is None:
+                    raise ValueError('no saved photos')
+                photos = [image for _, image in self._load_folder_photos(os.path.join(config.RAW_IMAGES_DIR, match))]
+                self.add_identity_from_images(person, names.get(person, person), photos, role=info.get('role', 'student'),
+                                              valid_until=info.get('valid_until'))
+                done.append(person)
+            except (ValueError, OSError) as error:
+                missing.append(person)
+                print(f'[FACE] {person} needs new enrollment photos: {error}')
+        os.makedirs(folder, exist_ok=True)
+        with open(marker, 'w', encoding='utf-8') as handle:
+            json.dump({'converted': done, 'need_new_photos': missing}, handle, indent=2)
+        print(f'[FACE] {len(done)} of {len(people)} enrolled people prepared for {self.model_name}')
 
     def load_database(self):
         self.known_embeddings = {}

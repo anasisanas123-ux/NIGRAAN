@@ -5,7 +5,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 import sys, os, numpy as np
 sys.path.insert(0, '.')
 
-emb_dir = 'data/embeddings'
+import config
+
+emb_dir = config.EMBEDDINGS_DIR
 stored  = {}
 names   = {}
 
@@ -13,7 +15,8 @@ for f in os.listdir(emb_dir):
     if f.endswith('.npy'):
         sid = f.replace('.npy','')
         e   = np.load(os.path.join(emb_dir, f))
-        stored[sid] = e / np.linalg.norm(e)
+        e   = np.atleast_2d(e)  # several samples per person
+        stored[sid] = e / np.linalg.norm(e, axis=1, keepdims=True)
 
 with open(os.path.join(emb_dir, 'names.txt'), 'r') as f:
     for line in f:
@@ -31,7 +34,7 @@ print(header)
 for s1 in sids:
     row = f'{names.get(s1,s1):15s}'
     for s2 in sids:
-        sim = float(np.dot(stored[s1], stored[s2]))
+        sim = float((stored[s1] @ stored[s2].T).max())
         if s1 == s2:
             row += f'{"1.000":15s}'
         else:
@@ -46,7 +49,7 @@ for i, s1 in enumerate(sids):
     for j, s2 in enumerate(sids):
         if i >= j:
             continue
-        sim = float(np.dot(stored[s1], stored[s2]))
+        sim = float((stored[s1] @ stored[s2].T).max())
         if sim > max_inter:
             max_inter = sim
         if sim > 0.35:

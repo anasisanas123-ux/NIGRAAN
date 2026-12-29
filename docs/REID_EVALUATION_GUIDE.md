@@ -1,5 +1,8 @@
 # Re-ID evaluation and dashboard features
 
+Bodies are described by PersonViT and OSNet together when `data/models/person_reid_vit_s.pt`
+is present, otherwise by OSNet alone. The score levels are the same for both.
+
 ## Calibrate OSNet on held-out body crops
 
 `tools/evaluate_reid.py` measures same-person and different-person OSNet cosine scores.

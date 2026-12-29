@@ -63,6 +63,13 @@ EMBEDDINGS_DIR = os.path.join(
     "embeddings"
 )
 
+# Face recognition model. Without this file the engine uses ArcFace (antelopev2).
+# Data made by one model means nothing to the other, so each keeps its own folder:
+# removing the file goes back to ArcFace with the earlier data.
+FACE_MODEL = os.path.join(DATA_DIR, "models", "face_adaface_ir101.onnx")
+FACE_DATA_TAG = "adaface" if os.path.isfile(FACE_MODEL) else ""
+EMBEDDINGS_DIR = os.path.join(EMBEDDINGS_DIR, FACE_DATA_TAG) if FACE_DATA_TAG else EMBEDDINGS_DIR
+
 
 # ============================================================
 # CAMERA SOURCES
@@ -162,6 +169,13 @@ PERSON_NMS_IOU = 0.60     # higher keeps both boxes when people overlap
 # session it never saw, the right person ranked first on the other camera in 87%
 # of the checks (72% before). Without the file the original OSNet is used.
 BODY_REID_MODEL = os.path.join(BASE_DIR, 'models', 'osnet_nigraan_multicam.pth')
+# PersonViT tuned on the same kind of cameras. With OSNet as a second opinion the right
+# person ranks first on another camera more often (docs/ACCURACY.md). Without the file
+# only OSNet is used. Each model's unknown people are kept in their own folder.
+BODY_REID_VIT = os.path.join(DATA_DIR, 'models', 'person_reid_vit_s.pt')
+BODY_DATA_TAG = 'vit' if os.path.isfile(BODY_REID_VIT) else ''
+REID_OSNET_SHARE = 0.5
+REID_SCORE_SHIFT = 0.25  # others then score like they did with OSNet alone
 REID_SAME_CAMERA_THRESHOLD = 0.78
 
 REID_CROSS_CAMERA_THRESHOLD = 0.80
@@ -171,6 +185,13 @@ REID_THRESHOLD = REID_CROSS_CAMERA_THRESHOLD
 REID_MIN_MARGIN = 0.05
 
 REID_CONFIRM_FRAMES = 3
+
+# A track gives up its unknown ID when it looks like another numbered person this
+# much, and this much more than like its own ID, on two checks in a row: the tracker
+# jumped to somebody walking past. On correct tracks another person was this far
+# ahead in about 2% of single checks (2,508 checks, 10 recordings).
+REID_SWAP_SCORE = 0.75
+REID_SWAP_MARGIN = 0.10
 
 REID_NEW_ID_FRAMES = 4
 # ...and the person must have been in view this long before a body-only new
@@ -376,7 +397,7 @@ RECORDING_ENCODER = "auto"          # "auto" (CPU libx264, GPU h264_nvenc if tha
 SIGHTING_INTERVAL_SECONDS = 30
 
 # Expired / checked-out visitor watch list.
-VISITOR_WATCHLIST_DIR = os.path.join(DATA_DIR, "visitor_watchlist")
+VISITOR_WATCHLIST_DIR = os.path.join(DATA_DIR, "visitor_watchlist", FACE_DATA_TAG)
 VISITOR_WATCHLIST_THRESHOLD = 0.50  # ArcFace cosine similarity needed for a match
 VISITOR_WATCHLIST_CONFIRM = 2       # matches within 10 s before an alert
 VISITOR_WATCHLIST_KEEP_DAYS = 7     # face data is deleted after this many days

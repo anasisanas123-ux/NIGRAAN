@@ -21,6 +21,9 @@ def build_arcface_database():
         providers=['CUDAExecutionProvider', 'CPUExecutionProvider']
     )
     app.prepare(ctx_id=0, det_size=(640, 640))
+    if config.FACE_DATA_TAG:  # the same model as the engine, or its scores mean nothing
+        from python_engine.face_model import AdaFace
+        app.models['recognition'] = AdaFace(config.FACE_MODEL)
 
     os.makedirs(config.EMBEDDINGS_DIR, exist_ok=True)
 
@@ -104,7 +107,7 @@ def build_arcface_database():
         f.write('\n'.join(names_lines))
 
     print(f"\nSaved names.txt — {len(names_lines)} students")
-    print("Done. ArcFace database built with antelopev2 (SCRFD + ResNet100)")
+    print("Done. Face database built for the model the engine uses")
 
 
 if __name__ == "__main__":
